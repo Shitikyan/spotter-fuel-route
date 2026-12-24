@@ -1,7 +1,7 @@
 FROM python:3.13-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
+ENV PYTHONUNBUFFERED=1 \
+    HOME=/tmp \
     DJANGO_DEBUG=0 \
     SQLITE_PATH=/app/db/db.sqlite3
 
@@ -15,11 +15,14 @@ RUN mkdir -p /app/db \
  && DJANGO_SECRET_KEY=build python manage.py collectstatic --noinput -v0 \
  && DJANGO_SECRET_KEY=build python manage.py migrate -v0 \
  && DJANGO_SECRET_KEY=build python manage.py load_stations \
+ && python -m compileall -q /app /usr/local/lib/python3.13 \
  && useradd --system --no-create-home app && chown -R app /app/db
 USER app
 
 EXPOSE 8000
 # One process keeps the in-memory caches (gazetteer, stations, routes) shared by all
 # requests; threads give concurrency while requests wait on the routing API.
-CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", \
+# --preload imports Django, numpy/scipy and loads the gazetteer + stations before
+# accepting traffic, so the first request is as fast as the rest.
+CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--preload", \
      "--workers", "1", "--threads", "8", "--timeout", "60", "--access-logfile", "-"]

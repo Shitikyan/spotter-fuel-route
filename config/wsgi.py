@@ -14,3 +14,15 @@ from django.core.wsgi import get_wsgi_application
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
 
 application = get_wsgi_application()
+
+# Warm the in-memory data (gazetteer ~1 s, station table) at startup, not on the first request.
+from planner.services.gazetteer import get_gazetteer  # noqa: E402
+from planner.services.station_index import get_station_table  # noqa: E402
+
+try:
+    get_gazetteer()
+    get_station_table()
+finally:
+    from django.db import connections  # noqa: E402
+
+    connections.close_all()
