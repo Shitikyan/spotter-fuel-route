@@ -80,3 +80,8 @@ class RouteApiTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, 'leaflet')
         self.assertContains(resp, 'Stop 2')
+
+    def test_home_page(self):
+        resp = self.client.get('/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'Fuel Route Planner')

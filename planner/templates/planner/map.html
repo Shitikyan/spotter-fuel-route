@@ -22,10 +22,12 @@
     .row { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
     .pin { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: #fff; font: 600 12px system-ui; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
     .error { color: #b00020; }
+    .back { display: inline-block; margin-bottom: 12px; color: #1565c0; text-decoration: none; font-size: 13px; }
   </style>
 </head>
 <body>
 <aside id="panel">
+  <a class="back" href="{% url 'home' %}">← New route</a>
   {% if error %}
     <h1>Could not plan this trip</h1>
     <p class="error">{{ error }}</p>

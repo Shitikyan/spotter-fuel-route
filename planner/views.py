@@ -66,3 +66,19 @@ class RouteMapView(View):
         except PlannerError as exc:
             return render(request, 'planner/map.html', {'error': str(exc)}, status=exc.status_code)
         return render(request, 'planner/map.html', {'plan': plan})
+
+
+EXAMPLE_TRIPS = [
+    ('New York, NY', 'Los Angeles, CA'),
+    ('Chicago, IL', 'Denver, CO'),
+    ('Miami, FL', 'Seattle, WA'),
+    ('Dallas, TX', 'Atlanta, GA'),
+    ('Boston, MA', 'San Francisco, CA'),
+]
+
+
+class HomeView(View):
+    """Landing page: a small form that opens the map, plus example trips and API usage."""
+
+    def get(self, request):
+        return render(request, 'planner/home.html', {'examples': EXAMPLE_TRIPS})
