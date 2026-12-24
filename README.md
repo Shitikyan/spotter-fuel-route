@@ -43,6 +43,14 @@ A Postman collection is in [`docs/postman_collection.json`](docs/postman_collect
 
 Run the tests with `python manage.py test planner`.
 
+### Docker
+
+```bash
+echo "DJANGO_SECRET_KEY=$(openssl rand -hex 32)" > .env
+echo "DJANGO_ALLOWED_HOSTS=your.domain,localhost,127.0.0.1" >> .env
+docker compose up -d --build     # serves on 127.0.0.1:8800; put nginx/Caddy in front for TLS
+```
+
 ## API
 
 ### `GET /api/v1/route/` or `POST /api/v1/route/` (JSON body)

@@ -12,7 +12,7 @@ class PlannerConfig(AppConfig):
     def ready(self):
         # Load the gazetteer (~1s) and the station table in the background when serving,
         # so the first API request does not pay for it.
-        serving = 'runserver' in sys.argv or os.environ.get('SERVER_SOFTWARE') or 'gunicorn' in sys.argv[0]
+        serving = 'runserver' in sys.argv or 'gunicorn' in sys.argv[0]
         if serving and os.environ.get('FUEL_PLANNER_WARMUP', '1') == '1':
             threading.Thread(target=_warm_up, name='planner-warmup', daemon=True).start()
 
