@@ -30,6 +30,9 @@ ALLOWED_HOSTS = os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').sp
 CSRF_TRUSTED_ORIGINS = [f'https://{h}' for h in ALLOWED_HOSTS if h and h not in ('localhost', '127.0.0.1')]
 # Behind nginx (TLS terminated there): trust its X-Forwarded-Proto so map_url is https.
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+# Django's default ("same-origin") strips the Referer on cross-origin requests, and the
+# OpenStreetMap tile servers reject tile requests without one (HTTP 403).
+SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'
 
 
 # Application definition
