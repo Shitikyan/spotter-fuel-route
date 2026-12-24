@@ -13,7 +13,8 @@
     .lead { color: #4a525b; margin: 0 0 28px; }
     form { background: #fff; border: 1px solid #e3e6ea; border-radius: 12px; padding: 20px; display: grid; gap: 14px; }
     .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-    label { font-size: 13px; color: #4a525b; display: grid; gap: 6px; }
+    label { font-size: 13px; color: #4a525b; display: grid; gap: 6px; align-content: start; }
+    .row { align-items: start; }
     input { font: inherit; padding: 10px 12px; border: 1px solid #cfd4da; border-radius: 8px; }
     input:focus { outline: 2px solid #1565c0; border-color: transparent; }
     .actions { display: flex; gap: 10px; flex-wrap: wrap; }
@@ -29,23 +30,51 @@
     tr:first-child td { border-top: 0; }
     td:first-child { white-space: nowrap; }
     .muted { color: #67707a; font-size: 13px; }
-    @media (max-width: 560px) { .row { grid-template-columns: 1fr; } }
+    nav { display: flex; gap: 18px; margin-bottom: 28px; font-size: 14px; }
+    nav a { color: #1565c0; text-decoration: none; }
+    nav a:hover { text-decoration: underline; }
+    .err { color: #b00020; font-size: 12.5px; min-height: 0; }
+    input.invalid { border-color: #b00020; background: #fff8f8; }
+    .form-error { color: #b00020; background: #fdecee; border: 1px solid #f5c2c7; border-radius: 8px; padding: 10px 12px; font-size: 14px; display: none; }
+    .form-error.show { display: block; }
+    .hint { color: #67707a; font-size: 12px; }
+    button[disabled] { opacity: .6; cursor: progress; }
+    .docs { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .docs a { display: block; background: #fff; border: 1px solid #e3e6ea; border-radius: 10px; padding: 14px 16px; color: inherit; text-decoration: none; }
+    .docs a:hover { border-color: #1565c0; }
+    .docs b { color: #1565c0; }
+    .docs span { display: block; color: #67707a; font-size: 13px; margin-top: 2px; }
+    @media (max-width: 560px) { .row, .docs { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
 <main>
+  <nav>
+    <a href="{% url 'home' %}">Planner</a>
+    <a href="{% url 'api-docs' %}">API docs (Swagger)</a>
+    <a href="{% url 'api-redoc' %}">API reference (ReDoc)</a>
+    <a href="https://github.com/Shitikyan/spotter-fuel-route">GitHub</a>
+  </nav>
   <h1>Fuel Route Planner</h1>
   <p class="lead">Route between two US locations with the most cost-effective fuel stops for a truck with a
     500-mile range at 10 MPG, plus the total fuel cost. One routing API call per trip.</p>
 
-  <form id="plan" action="{% url 'route-map' %}" method="get">
+  <form id="plan" action="{% url 'route-map' %}" method="get" novalidate>
+    <div class="form-error" id="form-error" role="alert"></div>
     <div class="row">
-      <label>Start<input name="start" value="New York, NY" placeholder="City, ST or lat,lon" required></label>
-      <label>Finish<input name="finish" value="Los Angeles, CA" placeholder="City, ST or lat,lon" required></label>
+      <label>Start
+        <input name="start" id="start" value="New York, NY" placeholder="City, ST or lat,lon" maxlength="200" required autocomplete="off">
+        <span class="err" id="start-error"></span>
+      </label>
+      <label>Finish
+        <input name="finish" id="finish" value="Los Angeles, CA" placeholder="City, ST or lat,lon" maxlength="200" required autocomplete="off">
+        <span class="err" id="finish-error"></span>
+      </label>
     </div>
+    <div class="hint">US locations only. Examples: "Dallas, TX", "St. Louis, Missouri", "39.7392,-104.9903".</div>
     <div class="actions">
-      <button class="primary" type="submit">Show map</button>
-      <button class="secondary" type="submit" formaction="{% url 'route-plan' %}">Get JSON</button>
+      <button class="primary" type="submit" data-target="map">Show map</button>
+      <button class="secondary" type="submit" data-target="json">Get JSON</button>
     </div>
   </form>
 
@@ -54,7 +83,13 @@
     {% for a, b in examples %}<a href="{% url 'route-map' %}?start={{ a|urlencode }}&finish={{ b|urlencode }}">{{ a }} → {{ b }}</a>{% endfor %}
   </div>
 
-  <h2>API</h2>
+  <h2>API documentation</h2>
+  <div class="docs">
+    <a href="{% url 'api-docs' %}"><b>Swagger UI →</b><span>Interactive: try requests from the browser</span></a>
+    <a href="{% url 'api-redoc' %}"><b>ReDoc →</b><span>Full reference: parameters, responses, errors</span></a>
+  </div>
+
+  <h2>Quick reference</h2>
   <pre>GET  /api/v1/route/?start=Chicago, IL&amp;finish=Denver, CO
 POST /api/v1/route/   {"start": "Chicago, IL", "finish": "Denver, CO"}</pre>
   <table>
@@ -66,5 +101,85 @@ POST /api/v1/route/   {"start": "Chicago, IL", "finish": "Denver, CO"}</pre>
   <p class="muted">Every response includes <code>map_url</code> (this interactive map) and a GeoJSON <code>map</code>.
     Source: <a href="https://github.com/Shitikyan/spotter-fuel-route">github.com/Shitikyan/spotter-fuel-route</a></p>
 </main>
+<script>
+(() => {
+  const form = document.getElementById('plan');
+  const fields = { start: document.getElementById('start'), finish: document.getElementById('finish') };
+  const formError = document.getElementById('form-error');
+  const COORDS = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/;
+  const ALLOWED = /^[\p{L}\p{N}\s,.'#&()\/_-]+$/u;
+  let target = 'map';
+
+  function setError(name, msg) {
+    document.getElementById(name + '-error').textContent = msg || '';
+    fields[name].classList.toggle('invalid', !!msg);
+  }
+  function clearErrors() {
+    setError('start'); setError('finish');
+    formError.textContent = ''; formError.classList.remove('show');
+  }
+  function checkLocation(value) {
+    const v = value.trim().replace(/\s+/g, ' ');
+    if (!v) return 'Required.';
+    if (v.length < 2) return 'Enter a location, e.g. "Dallas, TX".';
+    if (!ALLOWED.test(v)) return 'Contains unsupported characters.';
+    const m = v.match(COORDS);
+    if (m) {
+      const lat = +m[1], lon = +m[2];
+      if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return 'Coordinates must be "lat,lon".';
+    } else if (!/[A-Za-z]/.test(v)) {
+      return 'Use "City, ST" or "lat,lon".';
+    }
+    return '';
+  }
+
+  form.querySelectorAll('button[type=submit]').forEach(b => b.addEventListener('click', () => { target = b.dataset.target; }));
+  Object.entries(fields).forEach(([name, input]) => input.addEventListener('input', () => setError(name)));
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    clearErrors();
+    const start = fields.start.value.trim(), finish = fields.finish.value.trim();
+    let ok = true;
+    for (const [name, value] of [['start', start], ['finish', finish]]) {
+      const msg = checkLocation(value);
+      if (msg) { setError(name, msg); ok = false; }
+    }
+    if (ok && start.toLowerCase().replace(/\s+/g, ' ') === finish.toLowerCase().replace(/\s+/g, ' ')) {
+      setError('finish', 'Finish must be different from start.'); ok = false;
+    }
+    if (!ok) return;
+
+    // Validate against the API (it also resolves the locations). The plan is cached,
+    // so opening the map right after costs no extra routing call.
+    const params = new URLSearchParams({ start, finish });
+    const buttons = form.querySelectorAll('button');
+    const button = form.querySelector(`button[data-target=${target}]`);
+    const label = button.textContent;
+    buttons.forEach(b => b.disabled = true);
+    button.textContent = 'Planning route…';
+    try {
+      const resp = await fetch(`{% url 'route-plan' %}?${params}&include_geometry=false`, { headers: { Accept: 'application/json' } });
+      const data = await resp.json();
+      if (!resp.ok) {
+        const err = data.error || {};
+        if (err.fields) {
+          Object.entries(err.fields).forEach(([f, msgs]) => f in fields ? setError(f, msgs[0]) : null);
+        }
+        if (err.field && err.field in fields) setError(err.field, err.message);
+        else if (!err.fields) { formError.textContent = err.message || 'Something went wrong.'; formError.classList.add('show'); }
+        return;
+      }
+      window.location.href = target === 'json' ? `{% url 'route-plan' %}?${params}` : data.map_url;
+    } catch (err) {
+      formError.textContent = 'Could not reach the server. Please try again.';
+      formError.classList.add('show');
+    } finally {
+      buttons.forEach(b => b.disabled = false);
+      button.textContent = label;
+    }
+  });
+})();
+</script>
 </body>
 </html>

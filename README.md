@@ -41,6 +41,14 @@ open "http://127.0.0.1:8000/api/v1/route/map/?start=Chicago,%20IL&finish=Denver,
 
 A Postman collection is in [`docs/postman_collection.json`](docs/postman_collection.json).
 
+**API documentation** (OpenAPI 3, generated from the code with drf-spectacular):
+
+* Swagger UI (try it out): `/api/docs/`
+* ReDoc reference: `/api/redoc/`
+* Raw schema: `/api/schema/`
+
+Live versions are at https://spotter.shitikyan.com/api/docs/ and https://spotter.shitikyan.com/api/redoc/.
+
 Run the tests with `python manage.py test planner`.
 
 ### Docker
@@ -96,15 +104,18 @@ Response (abridged):
 }
 ```
 
-Errors use the shape `{"error": {"code", "message"}}`, with these codes:
+Every error, validation errors included, has the shape `{"error": {"code", "message", "field"?, "fields"?}}`. `field` says which input is wrong (`start` or `finish`), and the web form uses it to show the message under that field. The codes are:
+
+* `validation_error` (400): for example a blank location, bad coordinates, or start = finish
 
 * `location_not_found` (400)
 * `location_outside_usa` (400)
+* `same_location` (400): start and finish resolve to the same place
 * `no_route_found` (422)
 * `infeasible_trip` (422): a gap of more than 500 miles with no stations
 * `routing_unavailable` (502)
 
-Bad parameters return the usual DRF 400 validation errors.
+
 
 ### `GET /api/v1/route/map/`
 

@@ -86,18 +86,18 @@ def _nominatim(text: str) -> Location | None:
     return Location(text, hit.get('display_name', text), float(hit['lat']), float(hit['lon']), 'nominatim')
 
 
-def resolve_location(text: str) -> Location:
+def resolve_location(text: str, field: str | None = None) -> Location:
     text = (text or '').strip()
     if not text:
-        raise LocationNotFound('Location must not be empty.')
+        raise LocationNotFound('Location must not be empty.', field)
 
     if m := _LATLON_RE.match(text):
         lat, lon = float(m.group(1)), float(m.group(2))
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-            raise LocationNotFound(f'Invalid coordinates "{text}". Use "lat,lon".')
+            raise LocationNotFound(f'Invalid coordinates "{text}". Use "lat,lon".', field)
         loc = Location(text, f'{lat:.5f},{lon:.5f}', lat, lon, 'coordinates')
     elif _looks_non_us(text):
-        raise LocationOutsideUSA(f'"{text}" is outside the USA. Start and finish must be in the USA.')
+        raise LocationOutsideUSA(f'"{text}" is outside the USA. Start and finish must be in the USA.', field)
     else:
         loc = None
         if parsed := _parse_city_state(text):
@@ -110,9 +110,9 @@ def resolve_location(text: str) -> Location:
                 loc = _nominatim(text)
                 if loc is None:
                     raise LocationNotFound(
-                        f'Could not find "{text}". Try "City, ST" (e.g. "Dallas, TX") or "lat,lon".')
+                        f'Could not find "{text}". Try "City, ST" (e.g. "Dallas, TX") or "lat,lon".', field)
                 cache.set(cache_key, loc, None)
 
     if not in_usa(loc.lat, loc.lon):
-        raise LocationOutsideUSA(f'"{text}" resolves outside the USA ({loc.lat:.4f}, {loc.lon:.4f}).')
+        raise LocationOutsideUSA(f'"{text}" resolves outside the USA ({loc.lat:.4f}, {loc.lon:.4f}).', field)
     return loc

@@ -7,6 +7,7 @@ import numpy as np
 from django.conf import settings
 from django.core.cache import cache
 
+from .exceptions import SameLocation
 from .geo import haversine_miles
 from .locations import resolve_location
 from .optimizer import Candidate, optimize_fuel_stops, select_stops_with_stop_cost
@@ -47,8 +48,10 @@ def plan_trip(start: str, finish: str, start_fuel_percent: float = 0.0,
     if stop_cost_usd is None:
         stop_cost_usd = cfg['STOP_COST_USD']
 
-    origin = resolve_location(start)
-    destination = resolve_location(finish)
+    origin = resolve_location(start, 'start')
+    destination = resolve_location(finish, 'finish')
+    if haversine_miles(origin.lat, origin.lon, destination.lat, destination.lon) < 1.0:
+        raise SameLocation('Start and finish resolve to the same place. Choose a different finish.', 'finish')
 
     cache_key = (f'plan:v{PLAN_CACHE_VERSION}:{origin.lat:.5f},{origin.lon:.5f}:'
                  f'{destination.lat:.5f},{destination.lon:.5f}:{start_fuel_percent:.2f}:{stop_cost_usd:.2f}')

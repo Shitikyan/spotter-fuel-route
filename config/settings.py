@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'rest_framework',
+    'drf_spectacular',
     'planner',
 ]
 
@@ -149,6 +150,32 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [],
     'DEFAULT_PERMISSION_CLASSES': [],
     'UNAUTHENTICATED_USER': None,
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    'EXCEPTION_HANDLER': 'planner.exception_handler.api_exception_handler',
+}
+
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'Fuel Route Planner API',
+    'VERSION': '1.0.0',
+    'DESCRIPTION': (
+        'Plan a drive between two US locations and get the most cost-effective fuel stops for a '
+        'vehicle with a **500-mile range** at **10 MPG**, plus the **total fuel cost**.\n\n'
+        '* Exactly **one** routing API call (OSRM) per new trip; repeats are cached (0 calls).\n'
+        '* Fuel prices: 6,626 US truck stops, geocoded offline.\n'
+        '* Stops are chosen by an exact min-cost greedy algorithm, with an optional per-stop cost '
+        '(`stop_cost_usd`) so the plan does not stop to buy a gallon to save cents.\n'
+        '* Every response includes `map_url`, an interactive map of the plan.\n\n'
+        'Errors always look like `{"error": {"code": "...", "message": "...", "field": "start"}}`.'
+    ),
+    'SERVE_INCLUDE_SCHEMA': False,
+    'COMPONENT_SPLIT_REQUEST': True,
+    'SWAGGER_UI_SETTINGS': {'tryItOutEnabled': True, 'displayRequestDuration': True,
+                            'defaultModelsExpandDepth': 0},
+    # Pin the doc UIs: "@latest" on the CDN can jump a major version and break the pages.
+    'SWAGGER_UI_DIST': 'https://cdn.jsdelivr.net/npm/swagger-ui-dist@5',
+    'SWAGGER_UI_FAVICON_HREF': 'https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/favicon-32x32.png',
+    'REDOC_DIST': 'https://cdn.jsdelivr.net/npm/redoc@2',
+    'EXTERNAL_DOCS': {'description': 'Source code', 'url': 'https://github.com/Shitikyan/spotter-fuel-route'},
 }
 
 # In-process cache: route geometries and full plans are cached so repeated

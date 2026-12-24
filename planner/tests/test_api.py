@@ -85,3 +85,35 @@ class RouteApiTests(TestCase):
         resp = self.client.get('/')
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, 'Fuel Route Planner')
+
+    def test_validation_error_shape(self):
+        resp = self.client.get(reverse('route-plan'), {'start': 'Dallas, TX', 'finish': 'dallas,  tx'})
+        self.assertEqual(resp.status_code, 400)
+        err = resp.json()['error']
+        self.assertEqual(err['code'], 'validation_error')
+        self.assertEqual(err['field'], 'finish')
+        self.assertIn('finish', err['fields'])
+
+        resp = self.client.get(reverse('route-plan'), {'start': '95,10', 'finish': 'Denver, CO'})
+        self.assertEqual(resp.json()['error']['field'], 'start')
+
+        resp = self.client.get(reverse('route-plan'), {'start': '40.0,-100.0'})
+        self.assertEqual(resp.json()['error']['fields']['finish'][0], 'This field is required.')
+
+    def test_same_resolved_location_rejected(self):
+        resp = self.get(finish='40.001,-100.001')
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.json()['error']['code'], 'same_location')
+
+    def test_planner_errors_carry_field(self):
+        resp = self.get(finish='51.5,-0.12')
+        self.assertEqual(resp.json()['error'], {
+            'code': 'location_outside_usa', 'field': 'finish',
+            'message': '"51.5,-0.12" resolves outside the USA (51.5000, -0.1200).'})
+
+    def test_api_docs(self):
+        schema = self.client.get('/api/schema/', HTTP_ACCEPT='application/vnd.oai.openapi+json')
+        self.assertEqual(schema.status_code, 200)
+        self.assertIn('/api/v1/route/', schema.json()['paths'])
+        self.assertEqual(self.client.get('/api/docs/').status_code, 200)
+        self.assertEqual(self.client.get('/api/redoc/').status_code, 200)

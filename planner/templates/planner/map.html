@@ -32,6 +32,8 @@
   {% if error %}
     <h1>Could not plan this trip</h1>
     <p class="error">{{ error }}</p>
+    <p class="muted">Use "City, ST" (e.g. "Dallas, TX") or "lat,lon" for locations in the USA.
+      <a href="{% url 'home' %}">Try another route</a>.</p>
   {% else %}
     <h1>{{ plan.start.label }} → {{ plan.finish.label }}</h1>
     <div class="muted">{{ plan.route.distance_miles }} mi · {{ plan.route.duration_hours }} h driving · {{ plan.vehicle.mpg }} MPG · {{ plan.vehicle.max_range_miles|floatformat:0 }} mi range</div>

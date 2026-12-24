@@ -4,6 +4,10 @@ class PlannerError(Exception):
     status_code = 400
     code = 'planner_error'
 
+    def __init__(self, message: str, field: str | None = None):
+        super().__init__(message)
+        self.field = field
+
 
 class LocationNotFound(PlannerError):
     status_code = 400
@@ -30,3 +34,8 @@ class InfeasibleTrip(PlannerError):
 
     status_code = 422
     code = 'infeasible_trip'
+
+
+class SameLocation(PlannerError):
+    status_code = 400
+    code = 'same_location'
