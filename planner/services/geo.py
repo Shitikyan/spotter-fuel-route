@@ -52,3 +52,23 @@ def densify(coords: np.ndarray, step_miles: float) -> tuple[np.ndarray, np.ndarr
     cum = np.concatenate([[0.0], np.cumsum(seg)])
     miles = cum[seg_idx] + t * seg[seg_idx]
     return np.vstack([coords[:1], pts]), np.concatenate([[0.0], miles])
+
+
+def thin_polyline(coords: np.ndarray, min_step_miles: float = 0.5) -> np.ndarray:
+    """Drop vertices closer than ``min_step_miles`` to the previously kept one.
+
+    Keeps real road vertices (so the shape stays exact) but shrinks a route ~5-10x.
+    """
+    coords = np.asarray(coords, dtype=float)
+    if len(coords) <= 2:
+        return coords
+    seg = haversine_miles(coords[:-1, 1], coords[:-1, 0], coords[1:, 1], coords[1:, 0])
+    keep, acc = [0], 0.0
+    for i, d in enumerate(seg, start=1):
+        acc += d
+        if acc >= min_step_miles:
+            keep.append(i)
+            acc = 0.0
+    if keep[-1] != len(coords) - 1:
+        keep.append(len(coords) - 1)
+    return coords[keep]

@@ -1,0 +1,17 @@
+[project]
+name = "spotter-fuel-route"
+version = "1.0.0"
+description = "Django API: route between two US locations with cost-optimal fuel stops"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["*/migrations/*"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "DJ"]
+ignore = ["UP037"]  # keep quoted forward references readable
+
+[tool.ruff.lint.isort]
+known-first-party = ["config", "planner", "api", "web"]

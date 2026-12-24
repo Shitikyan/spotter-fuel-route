@@ -1,8 +1,12 @@
 import re
 
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from .services.gazetteer import normalize_place
+from planner.services.gazetteer import normalize_place
+
+from .geojson import feature_collection
 
 _COORDS_RE = re.compile(r'^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$')
 _ALLOWED_CHARS_RE = re.compile(r"^[\w\s,.'#&()/-]+$", re.UNICODE)
@@ -53,14 +57,29 @@ class RouteRequestSerializer(serializers.Serializer):
         return attrs
 
 
-# --- Response shapes (used for the OpenAPI docs) -------------------------------------------
+# --- Response: renders planner.services.domain objects -----------------------------------
+# These serializers are the single definition of the response: they produce the JSON and
+# the OpenAPI schema from the same code, so the docs cannot drift from the API.
+
+class RoundedFloatField(serializers.FloatField):
+    """Read-only float rounded for presentation (money and gallons at 2 dp, etc.)."""
+
+    def __init__(self, decimals: int, **kwargs):
+        self.decimals = decimals
+        kwargs.setdefault('read_only', True)
+        super().__init__(**kwargs)
+
+    def to_representation(self, value):
+        # The tiny epsilon keeps 2.675 -> 2.68 (binary floats round half-down otherwise).
+        return None if value is None else round(float(value) + 1e-9, self.decimals)
+
 
 class LocationSerializer(serializers.Serializer):
     query = serializers.CharField(help_text='The input as sent')
     label = serializers.CharField(help_text='Resolved place name')
-    lat = serializers.FloatField()
-    lon = serializers.FloatField()
-    resolved_by = serializers.ChoiceField(choices=['coordinates', 'gazetteer', 'nominatim'])
+    lat = RoundedFloatField(6)
+    lon = RoundedFloatField(6)
+    resolved_by = serializers.ChoiceField(source='source', choices=['coordinates', 'gazetteer', 'nominatim'])
 
 
 class VehicleSerializer(serializers.Serializer):
@@ -76,8 +95,8 @@ class OptimizationSerializer(serializers.Serializer):
 
 
 class RouteInfoSerializer(serializers.Serializer):
-    distance_miles = serializers.FloatField()
-    duration_hours = serializers.FloatField()
+    distance_miles = RoundedFloatField(1)
+    duration_hours = RoundedFloatField(2)
 
 
 class StationSerializer(serializers.Serializer):
@@ -93,46 +112,62 @@ class StationSerializer(serializers.Serializer):
 class FuelStopSerializer(serializers.Serializer):
     stop_number = serializers.IntegerField()
     station = StationSerializer()
-    route_mile = serializers.FloatField(help_text='Distance from the start along the route')
-    distance_from_route_miles = serializers.FloatField()
-    price_per_gallon = serializers.FloatField()
-    gallons = serializers.FloatField(help_text='Gallons bought at this stop')
-    cost = serializers.FloatField(help_text='USD spent at this stop')
-    fuel_on_arrival_gallons = serializers.FloatField()
-    fuel_on_departure_gallons = serializers.FloatField()
+    route_mile = RoundedFloatField(1, help_text='Distance from the start along the route')
+    distance_from_route_miles = RoundedFloatField(1, source='offset_miles')
+    price_per_gallon = RoundedFloatField(3)
+    gallons = RoundedFloatField(2, help_text='Gallons bought at this stop')
+    cost = RoundedFloatField(2, help_text='USD spent at this stop')
+    fuel_on_arrival_gallons = RoundedFloatField(2)
+    fuel_on_departure_gallons = RoundedFloatField(2)
 
 
 class SummarySerializer(serializers.Serializer):
-    total_fuel_cost_usd = serializers.FloatField(help_text='Total money spent on fuel for the trip')
-    total_gallons_used = serializers.FloatField(help_text='distance / MPG')
-    gallons_purchased_at_stops = serializers.FloatField()
+    total_fuel_cost_usd = RoundedFloatField(2, help_text='Total money spent on fuel for the trip')
+    total_gallons_used = RoundedFloatField(2, help_text='distance / MPG')
+    gallons_purchased_at_stops = RoundedFloatField(2)
     number_of_stops = serializers.IntegerField()
-    average_price_paid = serializers.FloatField(allow_null=True)
+    average_price_paid = RoundedFloatField(3, allow_null=True)
     stations_considered = serializers.IntegerField(help_text='Stations within reach of the route')
-    average_price_on_route = serializers.FloatField(allow_null=True)
-    savings_vs_average_price_usd = serializers.FloatField(allow_null=True)
+    average_price_on_route = RoundedFloatField(3, allow_null=True)
+    savings_vs_average_price_usd = RoundedFloatField(2, allow_null=True)
 
 
 class MetaSerializer(serializers.Serializer):
     routing_api_calls = serializers.IntegerField(help_text='Calls made to the routing API (0 when cached)')
     cached = serializers.BooleanField()
-    routing_ms = serializers.FloatField()
-    compute_ms = serializers.FloatField()
-    assumptions = serializers.ListField(child=serializers.CharField())
+    routing_ms = RoundedFloatField(1)
+    compute_ms = RoundedFloatField(1)
+    assumptions = serializers.ListField(source='plan.assumptions', child=serializers.CharField())
 
 
 class RoutePlanResponseSerializer(serializers.Serializer):
-    map_url = serializers.URLField(help_text='Interactive Leaflet map of this plan')
-    start = LocationSerializer()
-    finish = LocationSerializer()
-    vehicle = VehicleSerializer()
-    optimization = OptimizationSerializer()
-    route = RouteInfoSerializer()
-    fuel_stops = FuelStopSerializer(many=True)
-    summary = SummarySerializer()
-    map = serializers.JSONField(required=False,
-                                help_text='GeoJSON FeatureCollection: route LineString, start, finish and stops')
-    meta = MetaSerializer()
+    """Renders a ``PlanResult``. Context: ``map_url`` (str), ``include_geometry`` (bool)."""
+
+    map_url = serializers.SerializerMethodField(help_text='Interactive map of this plan')
+    start = LocationSerializer(source='plan.start')
+    finish = LocationSerializer(source='plan.finish')
+    vehicle = VehicleSerializer(source='plan.vehicle')
+    optimization = OptimizationSerializer(source='plan')
+    route = RouteInfoSerializer(source='plan')
+    fuel_stops = FuelStopSerializer(source='plan.stops', many=True)
+    summary = SummarySerializer(source='plan.summary')
+    map = serializers.SerializerMethodField(
+        help_text='GeoJSON FeatureCollection: route LineString, start, finish and fuel stops. '
+                  'Omitted when include_geometry=false.')
+    meta = MetaSerializer(source='*')
+
+    def get_map_url(self, result) -> str:
+        return self.context.get('map_url', '')
+
+    @extend_schema_field(OpenApiTypes.OBJECT)
+    def get_map(self, result):
+        return feature_collection(result.plan)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not self.context.get('include_geometry', True):
+            data.pop('map')
+        return data
 
 
 class ErrorDetailSerializer(serializers.Serializer):

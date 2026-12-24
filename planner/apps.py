@@ -21,11 +21,11 @@ def _warm_up():
     from django.db import connection
 
     from .services.gazetteer import get_gazetteer
-    from .services.station_index import get_station_table
+    from .services.stations import get_station_repository
 
     try:
         get_gazetteer()
-        get_station_table()
+        get_station_repository()
     except Exception:  # pragma: no cover - warm-up is best effort (e.g. before migrate)
         pass
     finally:

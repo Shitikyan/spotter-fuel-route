@@ -50,8 +50,8 @@
       "request": {
         "method": "GET",
         "url": {
-          "raw": "{{base_url}}/api/v1/route/map/?start=New York, NY&finish=Los Angeles, CA",
-          "host": ["{{base_url}}"], "path": ["api", "v1", "route", "map", ""],
+          "raw": "{{base_url}}/map/?start=New York, NY&finish=Los Angeles, CA",
+          "host": ["{{base_url}}"], "path": ["map", ""],
           "query": [{ "key": "start", "value": "New York, NY" }, { "key": "finish", "value": "Los Angeles, CA" }]
         }
       }

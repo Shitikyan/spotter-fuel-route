@@ -16,7 +16,7 @@ from django.db import transaction
 
 from planner.models import FuelStation
 from planner.services.gazetteer import US_STATES, get_gazetteer
-from planner.services.station_index import invalidate_station_index
+from planner.services.stations import reset_station_repository
 
 
 class Command(BaseCommand):
@@ -60,7 +60,7 @@ class Command(BaseCommand):
         with transaction.atomic():
             FuelStation.objects.all().delete()
             FuelStation.objects.bulk_create(stations, batch_size=1000)
-        invalidate_station_index()
+        reset_station_repository()
 
         self.stdout.write(self.style.SUCCESS(
             f'Loaded {len(stations)} US stations '

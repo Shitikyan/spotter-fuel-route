@@ -22,10 +22,13 @@ def lp_optimum(stations, total, start_fuel):
     a_ub, b_ub = [], []
     for i, s in enumerate(stations):
         # arrive at i with fuel >= 0:  f0 + sum_{j<i} b_j - x_i >= 0
-        a_ub.append([-1.0 if j < i else 0.0 for j in range(n)]); b_ub.append(start_fuel - s.mile)
+        a_ub.append([-1.0 if j < i else 0.0 for j in range(n)])
+        b_ub.append(start_fuel - s.mile)
         # after buying at i fuel <= R: f0 + sum_{j<=i} b_j - x_i <= R
-        a_ub.append([1.0 if j <= i else 0.0 for j in range(n)]); b_ub.append(R - start_fuel + s.mile)
-    a_ub.append([-1.0] * n); b_ub.append(start_fuel - total)  # reach destination
+        a_ub.append([1.0 if j <= i else 0.0 for j in range(n)])
+        b_ub.append(R - start_fuel + s.mile)
+    a_ub.append([-1.0] * n)  # reach the destination: f0 + sum b >= D
+    b_ub.append(start_fuel - total)
     res = linprog(cost, A_ub=a_ub, b_ub=b_ub, bounds=[(0, None)] * n, method='highs')
     return res.fun if res.success else None
 

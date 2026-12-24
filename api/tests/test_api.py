@@ -1,41 +1,32 @@
 from unittest import mock
 
-import numpy as np
 from django.core.cache import cache
 from django.test import TestCase
 from django.urls import reverse
 
-from planner.models import FuelStation
-from planner.services.routing import Route
-from planner.services.station_index import invalidate_station_index
-
-# A straight east-west "route" along latitude 40 from Kansas to Illinois (~530 mi).
-ROUTE = Route(
-    coordinates=np.array([[-100.0 + i * 0.1, 40.0] for i in range(101)]),
-    distance_miles=530.0,
-    duration_hours=8.0,
-)
+from planner.services.exceptions import NoRouteFound, RoutingUnavailable
+from planner.services.routing import CachedRouter
+from planner.services.stations import reset_station_repository
+from planner.tests.fakes import FakeProvider, create_stations_along_route
 
 
-class RouteApiTests(TestCase):
+class ApiTestCase(TestCase):
+    """Routing goes through FakeProvider (via the RoutingProvider interface): no network."""
+
     @classmethod
     def setUpTestData(cls):
-        def station(i, lon, price, lat=40.0):
-            FuelStation.objects.create(opis_id=i, name=f'Stop {i}', address='I-70', city='Town', state='KS',
-                                       rack_id=1, price=price, latitude=lat, longitude=lon)
-        station(1, -99.98, 3.50)          # at the origin
-        station(2, -97.0, 3.00)           # cheaper, ~160 mi in
-        station(3, -95.0, 3.40)
-        station(4, -93.0, 3.80)
-        station(5, -96.0, 1.00, lat=41.5)  # very cheap but ~100 mi off the route: must be ignored
+        create_stations_along_route()
 
     def setUp(self):
         cache.clear()
-        invalidate_station_index()
-        patcher = mock.patch('planner.services.planner.get_route', return_value=(ROUTE, False))
-        self.get_route = patcher.start()
+        reset_station_repository()
+        self.provider = FakeProvider()
+        patcher = mock.patch('planner.services.planner.get_router', return_value=CachedRouter(self.provider))
+        patcher.start()
         self.addCleanup(patcher.stop)
 
+
+class RouteApiTests(ApiTestCase):
     def get(self, **params):
         return self.client.get(reverse('route-plan'), {'start': '40.0,-100.0', 'finish': '40.0,-90.0', **params})
 
@@ -46,7 +37,7 @@ class RouteApiTests(TestCase):
         self.assertEqual(data['route']['distance_miles'], 530.0)
         self.assertEqual(data['map']['type'], 'FeatureCollection')
         self.assertEqual(data['map']['features'][0]['geometry']['type'], 'LineString')
-        self.assertIn('/api/v1/route/map/', data['map_url'])
+        self.assertIn('/map/?start=', data['map_url'])
         names = [s['station']['name'] for s in data['fuel_stops']]
         self.assertEqual(names[:2], ['Stop 1', 'Stop 2'])       # just enough at 1, then cheaper 2
         self.assertNotIn('Stop 5', names)
@@ -61,7 +52,7 @@ class RouteApiTests(TestCase):
         resp = self.get()
         self.assertTrue(resp.json()['meta']['cached'])
         self.assertEqual(resp.json()['meta']['routing_api_calls'], 0)
-        self.assertEqual(self.get_route.call_count, 1)
+        self.assertEqual(self.provider.calls, 1)
 
     def test_post_and_without_geometry(self):
         resp = self.client.post(reverse('route-plan'), {'start': '40.0,-100.0', 'finish': '40.0,-90.0',
@@ -74,17 +65,6 @@ class RouteApiTests(TestCase):
         resp = self.get(start='51.5,-0.12')
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(resp.json()['error']['code'], 'location_outside_usa')
-
-    def test_map_view_renders_html(self):
-        resp = self.client.get(reverse('route-map'), {'start': '40.0,-100.0', 'finish': '40.0,-90.0'})
-        self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, 'leaflet')
-        self.assertContains(resp, 'Stop 2')
-
-    def test_home_page(self):
-        resp = self.client.get('/')
-        self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, 'Fuel Route Planner')
 
     def test_validation_error_shape(self):
         resp = self.client.get(reverse('route-plan'), {'start': 'Dallas, TX', 'finish': 'dallas,  tx'})
@@ -117,3 +97,18 @@ class RouteApiTests(TestCase):
         self.assertIn('/api/v1/route/', schema.json()['paths'])
         self.assertEqual(self.client.get('/api/docs/').status_code, 200)
         self.assertEqual(self.client.get('/api/redoc/').status_code, 200)
+
+    def test_routing_errors_are_reported(self):
+        self.provider.error = RoutingUnavailable('Routing service unreachable: ConnectTimeout')
+        resp = self.get()
+        self.assertEqual(resp.status_code, 502)
+        self.assertEqual(resp.json()['error']['code'], 'routing_unavailable')
+
+        cache.clear()
+        self.provider.error = NoRouteFound('No drivable route between these locations.')
+        self.assertEqual(self.get().json()['error']['code'], 'no_route_found')
+
+    def test_old_map_url_redirects(self):
+        resp = self.client.get('/api/v1/route/map/', {'start': 'A, TX', 'finish': 'B, TX'})
+        self.assertEqual(resp.status_code, 301)
+        self.assertTrue(resp['Location'].startswith('/map/?'))

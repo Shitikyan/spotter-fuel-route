@@ -1,186 +1,172 @@
-"""Orchestrates one trip plan: geocode -> route (1 API call) -> match stations -> optimise."""
+"""Plans one trip: resolve locations -> route (1 API call) -> match stations -> optimise.
+
+``TripPlanner`` only orchestrates; each step lives in its own module and every dependency
+(router, station repository, location resolver) is injected, so tests can pass fakes.
+It returns typed domain objects (``domain.PlanResult``); formatting them as JSON, GeoJSON
+or HTML is done by the API and web layers.
+"""
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 from django.conf import settings
 from django.core.cache import cache
 
+from .domain import FuelStop, Location, PlanResult, TripPlan, TripSummary, Vehicle
 from .exceptions import SameLocation
-from .geo import haversine_miles
+from .geo import haversine_miles, thin_polyline
 from .locations import resolve_location
-from .optimizer import Candidate, optimize_fuel_stops, select_stops_with_stop_cost
-from .routing import get_route
-from .station_index import get_station_table, stations_along_route
+from .optimizer import Candidate, FuelPlan, optimize_fuel_stops, select_stops_with_stop_cost
+from .routing import CachedRouter, Route, get_router
+from .stations import RouteStation, StationRepository, get_station_repository
 
-PLAN_CACHE_VERSION = 1
-
-
-def _thin_geometry(coords: np.ndarray, min_step_miles: float = 0.5) -> list[list[float]]:
-    """Drop route vertices closer than ``min_step_miles`` to the previous kept one.
-
-    Keeps real road vertices (so the shape stays exact) but shrinks the payload ~5-10x.
-    """
-    if len(coords) <= 2:
-        return np.round(coords, 5).tolist()
-    seg = haversine_miles(coords[:-1, 1], coords[:-1, 0], coords[1:, 1], coords[1:, 0])
-    keep, acc = [0], 0.0
-    for i, d in enumerate(seg, start=1):
-        acc += d
-        if acc >= min_step_miles:
-            keep.append(i)
-            acc = 0.0
-    if keep[-1] != len(coords) - 1:
-        keep.append(len(coords) - 1)
-    return np.round(coords[keep], 5).tolist()
+PLAN_CACHE_VERSION = 2
+SAME_PLACE_MILES = 1.0
 
 
-def _money(x: float) -> float:
-    return round(x + 1e-9, 2)
+@dataclass(frozen=True)
+class PlannerConfig:
+    range_miles: float
+    mpg: float
+    max_detour_miles: float
+    origin_grace_miles: float
+    default_stop_cost_usd: float
+
+    @classmethod
+    def from_settings(cls) -> 'PlannerConfig':
+        cfg = settings.FUEL_PLANNER
+        return cls(range_miles=cfg['VEHICLE_RANGE_MILES'], mpg=cfg['MPG'],
+                   max_detour_miles=cfg['MAX_DETOUR_MILES'], origin_grace_miles=cfg['ORIGIN_GRACE_MILES'],
+                   default_stop_cost_usd=cfg['STOP_COST_USD'])
 
 
-def plan_trip(start: str, finish: str, start_fuel_percent: float = 0.0,
-              stop_cost_usd: float | None = None, include_geometry: bool = True) -> dict:
-    t0 = time.perf_counter()
-    cfg = settings.FUEL_PLANNER
-    range_miles, mpg = cfg['VEHICLE_RANGE_MILES'], cfg['MPG']
-    if stop_cost_usd is None:
-        stop_cost_usd = cfg['STOP_COST_USD']
+class TripPlanner:
+    def __init__(self, router: CachedRouter, stations: StationRepository, config: PlannerConfig,
+                 resolve: Callable[[str, str], Location] = resolve_location):
+        self.router = router
+        self.stations = stations
+        self.config = config
+        self.resolve = resolve
 
-    origin = resolve_location(start, 'start')
-    destination = resolve_location(finish, 'finish')
-    if haversine_miles(origin.lat, origin.lon, destination.lat, destination.lon) < 1.0:
-        raise SameLocation('Start and finish resolve to the same place. Choose a different finish.', 'finish')
+    def plan(self, start: str, finish: str, start_fuel_percent: float = 0.0,
+             stop_cost_usd: float | None = None) -> PlanResult:
+        t0 = time.perf_counter()
+        stop_cost = self.config.default_stop_cost_usd if stop_cost_usd is None else stop_cost_usd
+        vehicle = Vehicle(self.config.range_miles, self.config.mpg, start_fuel_percent)
 
-    cache_key = (f'plan:v{PLAN_CACHE_VERSION}:{origin.lat:.5f},{origin.lon:.5f}:'
-                 f'{destination.lat:.5f},{destination.lon:.5f}:{start_fuel_percent:.2f}:{stop_cost_usd:.2f}')
-    if (plan := cache.get(cache_key)) is not None:
-        plan = {**plan, 'meta': {**plan['meta'], 'cached': True, 'routing_api_calls': 0,
-                                 'compute_ms': round((time.perf_counter() - t0) * 1000, 1)}}
-        return plan if include_geometry else _without_geometry(plan)
+        origin = self.resolve(start, 'start')
+        destination = self.resolve(finish, 'finish')
+        if haversine_miles(origin.lat, origin.lon, destination.lat, destination.lon) < SAME_PLACE_MILES:
+            raise SameLocation('Start and finish resolve to the same place. Choose a different finish.', 'finish')
 
-    route, route_cached = get_route(origin.lat, origin.lon, destination.lat, destination.lon)
-    t_route = time.perf_counter()
+        key = (f'plan:v{PLAN_CACHE_VERSION}:{origin.lat:.5f},{origin.lon:.5f}:'
+               f'{destination.lat:.5f},{destination.lon:.5f}:{start_fuel_percent:.2f}:{stop_cost:.2f}')
+        if (cached := cache.get(key)) is not None:
+            return PlanResult(cached, routing_api_calls=0, cached=True, routing_ms=0.0,
+                              compute_ms=_ms_since(t0))
 
-    on_route, sampled_miles = stations_along_route(route.coordinates, cfg['MAX_DETOUR_MILES'])
-    # Positions are measured on our resampled line; rescale to OSRM's road distance.
-    scale = route.distance_miles / sampled_miles if sampled_miles > 0 else 1.0
-    table = get_station_table()
-    by_key = {rs.index: rs for rs in on_route}
-    candidates = [Candidate(key=rs.index, mile=rs.route_mile * scale, price=float(table.price[rs.index]))
-                  for rs in on_route]
+        route, route_from_cache = self.router.route(origin.lat, origin.lon, destination.lat, destination.lon)
+        routing_ms = _ms_since(t0)
 
-    trip = dict(
-        total_miles=route.distance_miles,
-        range_miles=range_miles,
-        mpg=mpg,
-        start_fuel_miles=range_miles * start_fuel_percent / 100.0,
-        origin_grace_miles=cfg['ORIGIN_GRACE_MILES'] if start_fuel_percent == 0 else 0.0,
-    )
-    # 1) pick which stations are worth stopping at (fuel price vs. cost of a stop),
-    # 2) compute exact purchase amounts on those stations with the greedy solver.
-    stop_set = (select_stops_with_stop_cost(candidates, stop_cost=stop_cost_usd, **trip)
-                if stop_cost_usd > 0 else candidates)
-    fuel_plan = optimize_fuel_stops(stop_set, **trip)
+        on_route, candidates = self._candidates(route)
+        fuel_plan = self._optimize(candidates, route.distance_miles, vehicle, stop_cost)
+        plan = self._build_plan(origin, destination, vehicle, stop_cost, route, on_route, candidates, fuel_plan)
 
-    stops = []
-    for n, p in enumerate(fuel_plan.purchases, start=1):
-        rec = table.records[p.candidate.key]
-        stops.append({
-            'stop_number': n,
-            'station': {
-                'opis_id': rec['opis_id'],
-                'name': rec['name'],
-                'address': rec['address'],
-                'city': rec['city'],
-                'state': rec['state'],
-                'lat': rec['latitude'],
-                'lon': rec['longitude'],
-            },
-            'route_mile': round(p.candidate.mile, 1),
-            'distance_from_route_miles': round(by_key[p.candidate.key].offset_miles, 1),
-            'price_per_gallon': round(p.candidate.price, 3),
-            'gallons': round(p.gallons, 2),
-            'cost': _money(p.cost),
-            'fuel_on_arrival_gallons': round(p.fuel_on_arrival_miles / mpg, 2),
-            'fuel_on_departure_gallons': round(p.fuel_on_departure_miles / mpg, 2),
-        })
+        cache.set(key, plan)
+        return PlanResult(plan, routing_api_calls=0 if route_from_cache else 1, cached=False,
+                          routing_ms=routing_ms, compute_ms=_ms_since(t0))
 
-    trip_gallons = route.distance_miles / mpg
-    prices_on_route = [c.price for c in candidates]
-    avg_route_price = float(np.mean(prices_on_route)) if prices_on_route else None
-    geometry = {'type': 'LineString', 'coordinates': _thin_geometry(route.coordinates)}
+    # -- steps ------------------------------------------------------------------------------
 
-    plan = {
-        'start': origin.as_dict(),
-        'finish': destination.as_dict(),
-        'vehicle': {'max_range_miles': range_miles, 'mpg': mpg, 'tank_gallons': range_miles / mpg,
-                    'start_fuel_percent': start_fuel_percent},
-        'optimization': {
-            'objective': 'minimize fuel cost + stop_cost_usd per stop',
-            'stop_cost_usd': stop_cost_usd,
-        },
-        'route': {
-            'distance_miles': round(route.distance_miles, 1),
-            'duration_hours': round(route.duration_hours, 2),
-        },
-        'fuel_stops': stops,
-        'summary': {
-            'total_fuel_cost_usd': _money(fuel_plan.total_cost),
-            'total_gallons_used': round(trip_gallons, 2),
-            'gallons_purchased_at_stops': round(fuel_plan.total_gallons, 2),
-            'number_of_stops': len(stops),
-            'average_price_paid': (round(fuel_plan.total_cost / fuel_plan.billed_gallons, 3)
-                                   if fuel_plan.billed_gallons else None),
-            'stations_considered': len(candidates),
-            'average_price_on_route': round(avg_route_price, 3) if avg_route_price else None,
+    def _candidates(self, route: Route) -> tuple[dict[int, RouteStation], list[Candidate]]:
+        """Stations near the route, positioned in road miles."""
+        matched, sampled_miles = self.stations.along_route(route.coordinates, self.config.max_detour_miles)
+        # Positions are measured on our resampled line; rescale to the provider's road distance.
+        scale = route.distance_miles / sampled_miles if sampled_miles > 0 else 1.0
+        candidates = [Candidate(key=rs.index, mile=rs.route_mile * scale, price=float(self.stations.price[rs.index]))
+                      for rs in matched]
+        return {rs.index: rs for rs in matched}, candidates
+
+    def _optimize(self, candidates: list[Candidate], total_miles: float, vehicle: Vehicle,
+                  stop_cost: float) -> FuelPlan:
+        trip = dict(
+            total_miles=total_miles,
+            range_miles=vehicle.max_range_miles,
+            mpg=vehicle.mpg,
+            start_fuel_miles=vehicle.start_fuel_miles,
+            origin_grace_miles=self.config.origin_grace_miles if vehicle.start_fuel_percent == 0 else 0.0,
+        )
+        # 1) choose which stations are worth a stop (fuel price vs. cost of stopping),
+        # 2) compute exact purchase amounts on those stations with the greedy solver.
+        stop_set = (select_stops_with_stop_cost(candidates, stop_cost=stop_cost, **trip)
+                    if stop_cost > 0 else candidates)
+        return optimize_fuel_stops(stop_set, **trip)
+
+    def _build_plan(self, origin: Location, destination: Location, vehicle: Vehicle, stop_cost: float,
+                    route: Route, on_route: dict[int, RouteStation], candidates: list[Candidate],
+                    fuel_plan: FuelPlan) -> TripPlan:
+        mpg = vehicle.mpg
+        stops = [
+            FuelStop(
+                stop_number=n,
+                station=self.stations[p.candidate.key],
+                route_mile=p.candidate.mile,
+                offset_miles=on_route[p.candidate.key].offset_miles,
+                gallons=p.gallons,
+                cost=p.cost,
+                fuel_on_arrival_gallons=p.fuel_on_arrival_miles / mpg,
+                fuel_on_departure_gallons=p.fuel_on_departure_miles / mpg,
+            )
+            for n, p in enumerate(fuel_plan.purchases, start=1)
+        ]
+        avg_route_price = float(np.mean([c.price for c in candidates])) if candidates else None
+        summary = TripSummary(
+            total_fuel_cost_usd=fuel_plan.total_cost,
+            total_gallons_used=route.distance_miles / mpg,
+            gallons_purchased_at_stops=fuel_plan.total_gallons,
+            number_of_stops=len(stops),
+            average_price_paid=(fuel_plan.total_cost / fuel_plan.billed_gallons
+                                if fuel_plan.billed_gallons else None),
+            stations_considered=len(candidates),
+            average_price_on_route=avg_route_price,
             # What the same gallons would cost at the average price of stations on this route.
-            'savings_vs_average_price_usd': (
-                _money(avg_route_price * fuel_plan.billed_gallons - fuel_plan.total_cost)
-                if avg_route_price else None),
-        },
-        'map': _feature_collection(geometry, origin, destination, stops),
-        'meta': {
-            'routing_api_calls': 0 if route_cached else 1,
-            'cached': False,
-            'routing_ms': round((t_route - t0) * 1000, 1),
-            'compute_ms': round((time.perf_counter() - t0) * 1000, 1),
-            'assumptions': [
-                f'Vehicle range {range_miles:.0f} mi at {mpg:.0f} MPG ({range_miles / mpg:.0f} gal tank).',
-                ('Vehicle starts with an empty tank; fuel for the first few miles to the first '
-                 'station is billed at that station\'s price.' if start_fuel_percent == 0 else
-                 f'Vehicle starts with {start_fuel_percent:g}% of a tank (already paid for).'),
-                f'Stations within {cfg["MAX_DETOUR_MILES"]:g} mi of the route are eligible; '
-                'detour distance is not added to the trip.',
-                'Stations are geocoded to their town centre (offline gazetteer).',
-            ],
-        },
-    }
-    cache.set(cache_key, plan)
-    return plan if include_geometry else _without_geometry(plan)
+            savings_vs_average_price_usd=(avg_route_price * fuel_plan.billed_gallons - fuel_plan.total_cost
+                                          if avg_route_price else None),
+        )
+        return TripPlan(
+            start=origin,
+            finish=destination,
+            vehicle=vehicle,
+            stop_cost_usd=stop_cost,
+            distance_miles=route.distance_miles,
+            duration_hours=route.duration_hours,
+            geometry=np.round(thin_polyline(route.coordinates), 5).tolist(),
+            stops=stops,
+            summary=summary,
+            assumptions=self._assumptions(vehicle),
+        )
+
+    def _assumptions(self, vehicle: Vehicle) -> list[str]:
+        return [
+            f'Vehicle range {vehicle.max_range_miles:.0f} mi at {vehicle.mpg:.0f} MPG '
+            f'({vehicle.tank_gallons:.0f} gal tank).',
+            ('Vehicle starts with an empty tank; fuel for the first few miles to the first '
+             "station is billed at that station's price." if vehicle.start_fuel_percent == 0 else
+             f'Vehicle starts with {vehicle.start_fuel_percent:g}% of a tank (already paid for).'),
+            f'Stations within {self.config.max_detour_miles:g} mi of the route are eligible; '
+            'detour distance is not added to the trip.',
+            'Stations are geocoded to their town centre (offline gazetteer).',
+        ]
 
 
-def _without_geometry(plan: dict) -> dict:
-    return {k: v for k, v in plan.items() if k != 'map'}
+def _ms_since(t0: float) -> float:
+    return (time.perf_counter() - t0) * 1000
 
 
-def _feature_collection(line: dict, origin, destination, stops: list[dict]) -> dict:
-    """GeoJSON for the whole trip: paste it into geojson.io or any GIS tool to view."""
-    features = [
-        {'type': 'Feature', 'geometry': line, 'properties': {'kind': 'route'}},
-        {'type': 'Feature', 'geometry': {'type': 'Point', 'coordinates': [origin.lon, origin.lat]},
-         'properties': {'kind': 'start', 'label': origin.label, 'marker-color': '#2e7d32'}},
-        {'type': 'Feature', 'geometry': {'type': 'Point', 'coordinates': [destination.lon, destination.lat]},
-         'properties': {'kind': 'finish', 'label': destination.label, 'marker-color': '#c62828'}},
-    ]
-    for s in stops:
-        st = s['station']
-        features.append({
-            'type': 'Feature',
-            'geometry': {'type': 'Point', 'coordinates': [st['lon'], st['lat']]},
-            'properties': {'kind': 'fuel_stop', 'stop_number': s['stop_number'], 'name': st['name'],
-                           'city': st['city'], 'state': st['state'], 'price_per_gallon': s['price_per_gallon'],
-                           'gallons': s['gallons'], 'cost': s['cost'], 'marker-color': '#1565c0'},
-        })
-    return {'type': 'FeatureCollection', 'features': features}
+def get_trip_planner() -> TripPlanner:
+    """The planner wired with the configured router and the process-wide station repository."""
+    return TripPlanner(router=get_router(), stations=get_station_repository(),
+                       config=PlannerConfig.from_settings())

@@ -46,7 +46,9 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'rest_framework',
     'drf_spectacular',
-    'planner',
+    'planner',   # domain: models, data loading, trip planning services
+    'api',       # REST API: views, serializers, OpenAPI schema
+    'web',       # HTML pages: home form and interactive map
 ]
 
 MIDDLEWARE = [
@@ -151,7 +153,7 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [],
     'UNAUTHENTICATED_USER': None,
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
-    'EXCEPTION_HANDLER': 'planner.exception_handler.api_exception_handler',
+    'EXCEPTION_HANDLER': 'api.exception_handler.api_exception_handler',
 }
 
 SPECTACULAR_SETTINGS = {
@@ -204,7 +206,9 @@ FUEL_PLANNER = {
     # Default "price" of making a stop (driver time). Avoids plans that stop to buy one
     # gallon to save a few cents. Overridable per request; 0 = cheapest fuel, any # of stops.
     'STOP_COST_USD': 5.0,
-    # Routing provider (OSRM HTTP API). The public demo server needs no key.
+    # Routing provider: any class implementing planner.services.routing.RoutingProvider.
+    'ROUTING_PROVIDER': os.environ.get('ROUTING_PROVIDER', 'planner.services.routing.OSRMProvider'),
+    # OSRM HTTP API. The public demo server needs no key.
     'OSRM_BASE_URL': os.environ.get('OSRM_BASE_URL', 'https://router.project-osrm.org'),
     'OSRM_TIMEOUT_SECONDS': 20,
     # Fallback geocoder for free-form addresses not found in the offline gazetteer.
@@ -216,3 +220,10 @@ if not DEBUG:
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_CONTENT_TYPE_NOSNIFF = True
+
+# Static files are collected only in the Docker image; locally whitenoise falls back to the
+# app finders, so its "no STATIC_ROOT directory" warning is just noise.
+import warnings  # noqa: E402
+
+warnings.filterwarnings('ignore', message='No directory at', module='whitenoise.base')
+WHITENOISE_USE_FINDERS = DEBUG

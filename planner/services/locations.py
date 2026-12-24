@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
 
 import requests
 from django.conf import settings
 from django.core.cache import cache
 
+from .domain import Location
 from .exceptions import LocationNotFound, LocationOutsideUSA
 from .gazetteer import STATE_BY_NAME, US_STATES, get_gazetteer
 
@@ -21,19 +21,6 @@ _US_BOXES = [
     (51.0, 71.6, -170.0, -129.9),
     (18.8, 22.4, -160.5, -154.7),
 ]
-
-
-@dataclass(frozen=True)
-class Location:
-    query: str
-    label: str
-    lat: float
-    lon: float
-    source: str  # "coordinates" | "gazetteer" | "nominatim"
-
-    def as_dict(self) -> dict:
-        return {'query': self.query, 'label': self.label, 'lat': round(self.lat, 6),
-                'lon': round(self.lon, 6), 'resolved_by': self.source}
 
 
 def in_usa(lat: float, lon: float) -> bool:
@@ -100,9 +87,8 @@ def resolve_location(text: str, field: str | None = None) -> Location:
         raise LocationOutsideUSA(f'"{text}" is outside the USA. Start and finish must be in the USA.', field)
     else:
         loc = None
-        if parsed := _parse_city_state(text):
-            if place := get_gazetteer().lookup(*parsed):
-                loc = Location(text, f'{place.name}, {place.state}', place.lat, place.lon, 'gazetteer')
+        if (parsed := _parse_city_state(text)) and (place := get_gazetteer().lookup(*parsed)):
+            loc = Location(text, f'{place.name}, {place.state}', place.lat, place.lon, 'gazetteer')
         if loc is None:
             cache_key = 'geocode:' + hashlib.sha1(text.lower().encode()).hexdigest()
             loc = cache.get(cache_key)

@@ -6,8 +6,8 @@
 The generated file is committed to the repo, so this only needs re-running to refresh it.
 """
 import csv
-import re
 import gzip
+import re
 from pathlib import Path
 
 from django.conf import settings
