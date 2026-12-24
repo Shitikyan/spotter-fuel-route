@@ -1,0 +1,103 @@
+import random
+
+import numpy as np
+from django.test import SimpleTestCase
+from scipy.optimize import linprog
+
+from planner.services.exceptions import InfeasibleTrip
+from planner.services.optimizer import Candidate, optimize_fuel_stops, select_stops_with_stop_cost
+
+R, MPG = 500.0, 10.0
+
+
+def c(key, mile, price):
+    return Candidate(key=key, mile=mile, price=price)
+
+
+def lp_optimum(stations, total, start_fuel):
+    """Exact minimum fuel cost via linear programming (fuel in miles, buy_i >= 0)."""
+    stations = sorted(stations, key=lambda s: s.mile)
+    n = len(stations)
+    cost = [s.price / MPG for s in stations]
+    a_ub, b_ub = [], []
+    for i, s in enumerate(stations):
+        # arrive at i with fuel >= 0:  f0 + sum_{j<i} b_j - x_i >= 0
+        a_ub.append([-1.0 if j < i else 0.0 for j in range(n)]); b_ub.append(start_fuel - s.mile)
+        # after buying at i fuel <= R: f0 + sum_{j<=i} b_j - x_i <= R
+        a_ub.append([1.0 if j <= i else 0.0 for j in range(n)]); b_ub.append(R - start_fuel + s.mile)
+    a_ub.append([-1.0] * n); b_ub.append(start_fuel - total)  # reach destination
+    res = linprog(cost, A_ub=a_ub, b_ub=b_ub, bounds=[(0, None)] * n, method='highs')
+    return res.fun if res.success else None
+
+
+class GreedyOptimizerTests(SimpleTestCase):
+    def test_buys_only_enough_to_reach_cheaper_station(self):
+        plan = optimize_fuel_stops([c(1, 0, 3.0), c(2, 300, 2.0)], 600, R, MPG, origin_grace_miles=15)
+        self.assertEqual([p.candidate.key for p in plan.purchases], [1, 2])
+        self.assertAlmostEqual(plan.purchases[0].gallons, 28.5)   # 300 mi - 15 mi grace
+        self.assertAlmostEqual(plan.purchases[1].gallons, 30.0)
+        self.assertAlmostEqual(plan.total_cost, 28.5 * 3 + 30 * 2 + 1.5 * 3)  # grace billed at stop 1
+        self.assertAlmostEqual(plan.billed_gallons, 60.0)
+
+    def test_fills_up_when_cheapest_in_range(self):
+        stations = [c(1, 0, 2.0), c(2, 400, 3.0), c(3, 800, 4.0)]
+        plan = optimize_fuel_stops(stations, 1000, R, MPG, origin_grace_miles=15)
+        self.assertAlmostEqual(plan.purchases[0].fuel_on_departure_miles, 500)
+        self.assertAlmostEqual(plan.total_cost, 48.5 * 2 + 40 * 3 + 10 * 4 + 1.5 * 2)
+
+    def test_full_tank_short_trip_needs_no_stops(self):
+        plan = optimize_fuel_stops([c(1, 100, 3.0)], 400, R, MPG, start_fuel_miles=500)
+        self.assertEqual(plan.purchases, [])
+        self.assertEqual(plan.total_cost, 0)
+
+    def test_gap_longer_than_range_is_infeasible(self):
+        with self.assertRaises(InfeasibleTrip):
+            optimize_fuel_stops([c(1, 0, 3.0), c(2, 600, 3.0)], 900, R, MPG, origin_grace_miles=15)
+
+    def test_no_station_near_origin_is_infeasible_when_empty(self):
+        with self.assertRaises(InfeasibleTrip):
+            optimize_fuel_stops([c(1, 40, 3.0)], 300, R, MPG, origin_grace_miles=15)
+
+    def test_matches_linear_programming_optimum_on_random_routes(self):
+        rng = random.Random(42)
+        checked = 0
+        for _ in range(300):
+            total = rng.uniform(100, 3000)
+            stations = [c(i, rng.uniform(0, total), round(rng.uniform(2.8, 4.5), 3))
+                        for i in range(rng.randint(3, 40))]
+            start = rng.choice([0.0, 120.0, 500.0])
+            expected = lp_optimum(stations, total, start)
+            try:
+                plan = optimize_fuel_stops(stations, total, R, MPG, start_fuel_miles=start)
+            except InfeasibleTrip:
+                self.assertIsNone(expected)
+                continue
+            self.assertIsNotNone(expected)
+            self.assertAlmostEqual(plan.total_cost, expected, places=6)
+            checked += 1
+        self.assertGreater(checked, 50)
+
+
+class StopCostSelectionTests(SimpleTestCase):
+    def _route(self, seed=7, n=120, total=2800.0):
+        rng = random.Random(seed)
+        stations = [c(i, rng.uniform(0, total), round(rng.uniform(2.9, 3.6), 3)) for i in range(n)]
+        stations.append(c(-1, 0.0, 3.3))
+        return stations, total
+
+    def test_zero_stop_cost_keeps_optimal_cost(self):
+        stations, total = self._route()
+        best = optimize_fuel_stops(stations, total, R, MPG, origin_grace_miles=15)
+        chosen = select_stops_with_stop_cost(stations, total, R, MPG, 0.0, origin_grace_miles=15)
+        plan = optimize_fuel_stops(chosen, total, R, MPG, origin_grace_miles=15)
+        # Discretised to 0.1 gal: within a few cents of the exact optimum.
+        self.assertLess(plan.total_cost - best.total_cost, 1.0)
+
+    def test_higher_stop_cost_means_fewer_stops(self):
+        stations, total = self._route()
+        stops = []
+        for stop_cost in (0.5, 5, 50):
+            chosen = select_stops_with_stop_cost(stations, total, R, MPG, stop_cost, origin_grace_miles=15)
+            stops.append(len(optimize_fuel_stops(chosen, total, R, MPG, origin_grace_miles=15).purchases))
+        self.assertEqual(stops, sorted(stops, reverse=True))
+        self.assertLessEqual(stops[-1], int(np.ceil(total / R)) + 1)

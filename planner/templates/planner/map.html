@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if plan %}{{ plan.start.label }} → {{ plan.finish.label }} · {% endif %}Fuel route planner</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: #1c1f23; display: flex; height: 100vh; }
+    #panel { width: 380px; overflow-y: auto; padding: 20px; border-right: 1px solid #e3e6ea; background: #fafbfc; }
+    #map { flex: 1; }
+    h1 { font-size: 17px; margin: 0 0 4px; }
+    .muted { color: #67707a; font-size: 12.5px; }
+    .kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 16px 0; }
+    .kpi { background: #fff; border: 1px solid #e3e6ea; border-radius: 8px; padding: 10px 12px; }
+    .kpi b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+    .kpi span { font-size: 12px; color: #67707a; }
+    .stop { background: #fff; border: 1px solid #e3e6ea; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; }
+    .stop:hover { border-color: #1565c0; }
+    .stop .n { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: #1565c0; color: #fff; font-size: 12px; font-weight: 600; margin-right: 6px; }
+    .row { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+    .pin { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: #fff; font: 600 12px system-ui; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+    .error { color: #b00020; }
+  </style>
+</head>
+<body>
+<aside id="panel">
+  {% if error %}
+    <h1>Could not plan this trip</h1>
+    <p class="error">{{ error }}</p>
+  {% else %}
+    <h1>{{ plan.start.label }} → {{ plan.finish.label }}</h1>
+    <div class="muted">{{ plan.route.distance_miles }} mi · {{ plan.route.duration_hours }} h driving · {{ plan.vehicle.mpg }} MPG · {{ plan.vehicle.max_range_miles|floatformat:0 }} mi range</div>
+    <div class="kpis">
+      <div class="kpi"><b>${{ plan.summary.total_fuel_cost_usd|floatformat:2 }}</b><span>Total fuel cost</span></div>
+      <div class="kpi"><b>{{ plan.summary.number_of_stops }}</b><span>Fuel stops</span></div>
+      <div class="kpi"><b>{{ plan.summary.total_gallons_used|floatformat:1 }} gal</b><span>Fuel used</span></div>
+      <div class="kpi"><b>${{ plan.summary.average_price_paid|default_if_none:"–" }}</b><span>Avg price paid / gal</span></div>
+    </div>
+    {% for s in plan.fuel_stops %}
+      <div class="stop" data-stop="{{ s.stop_number }}">
+        <div><span class="n">{{ s.stop_number }}</span><b>{{ s.station.name }}</b></div>
+        <div class="muted">{{ s.station.address }}, {{ s.station.city }}, {{ s.station.state }} · mile {{ s.route_mile }}</div>
+        <div class="row"><span>{{ s.gallons }} gal × ${{ s.price_per_gallon }}</span><b>${{ s.cost|floatformat:2 }}</b></div>
+      </div>
+    {% empty %}
+      <p class="muted">No fuel stops needed.</p>
+    {% endfor %}
+    <p class="muted">{{ plan.summary.stations_considered }} stations within reach of the route considered.
+      Average price on route ${{ plan.summary.average_price_on_route }}; this plan saves ${{ plan.summary.savings_vs_average_price_usd }}.</p>
+  {% endif %}
+</aside>
+<div id="map"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+{% if plan %}{{ plan|json_script:"plan-data" }}{% endif %}
+<script>
+  const map = L.map('map');
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 18, attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+  const dataEl = document.getElementById('plan-data');
+  if (!dataEl) { map.setView([39.5, -98.35], 4); }
+  else {
+    const plan = JSON.parse(dataEl.textContent);
+    const pin = (color, text) => L.divIcon({ className: '', iconSize: [26, 26], iconAnchor: [13, 13],
+      html: `<div class="pin" style="background:${color}">${text}</div>` });
+    const routeLine = plan.map.features.find(f => f.properties.kind === 'route');
+    const line = L.geoJSON(routeLine, { style: { color: '#1565c0', weight: 5, opacity: .75 } }).addTo(map);
+    L.marker([plan.start.lat, plan.start.lon], { icon: pin('#2e7d32', 'A') }).addTo(map).bindPopup(`<b>Start</b><br>${plan.start.label}`);
+    L.marker([plan.finish.lat, plan.finish.lon], { icon: pin('#c62828', 'B') }).addTo(map).bindPopup(`<b>Finish</b><br>${plan.finish.label}`);
+    const markers = {};
+    for (const s of plan.fuel_stops) {
+      markers[s.stop_number] = L.marker([s.station.lat, s.station.lon], { icon: pin('#1565c0', s.stop_number) })
+        .addTo(map)
+        .bindPopup(`<b>${s.stop_number}. ${s.station.name}</b><br>${s.station.city}, ${s.station.state}<br>` +
+                   `$${s.price_per_gallon}/gal · ${s.gallons} gal · <b>$${s.cost.toFixed(2)}</b><br>mile ${s.route_mile}`);
+    }
+    map.fitBounds(line.getBounds(), { padding: [30, 30] });
+    document.querySelectorAll('.stop').forEach(el => el.addEventListener('click', () => {
+      const m = markers[el.dataset.stop]; map.setView(m.getLatLng(), 10); m.openPopup();
+    }));
+  }
+</script>
+</body>
+</html>

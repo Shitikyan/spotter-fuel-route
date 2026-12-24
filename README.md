@@ -1,0 +1,201 @@
+# Fuel Route Planner API
+
+A Django REST API that takes a start and finish location in the USA and returns:
+
+* the driving route, as GeoJSON and as an interactive map page;
+* the most cost-effective places to buy fuel along it, for a vehicle with a **500-mile range** at **10 MPG**;
+* the **total money spent on fuel** for the trip.
+
+```
+GET /api/v1/route/?start=New York, NY&finish=Los Angeles, CA
+```
+
+![map](docs/map-screenshot.png)
+
+## Highlights
+
+| Requirement | How |
+|---|---|
+| Latest stable Django | Django 6.1, Django REST Framework 3.18 |
+| One call to the routing API | **Exactly one** OSRM request per new origin and destination pair. Geocoding the inputs and the 6.6k stations uses an offline gazetteer (no API). Repeat requests make **zero** calls (cache). |
+| Fast | About 25 ms of our own compute for a coast-to-coast trip. End-to-end cold is 0.3–1 s, almost all of it the OSRM round trip. Cached responses take about 10 ms. |
+| Optimal fuel stops | An exact greedy solver for the fixed-route "gas station problem", **property-tested against a linear-programming optimum**. A DP layer weighs fuel savings against the cost of extra stops. |
+| A map | `map` field: a GeoJSON FeatureCollection with the route and markers, which you can paste into geojson.io. `map_url`: an interactive Leaflet page for the same plan. |
+
+## Quick start
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python manage.py migrate
+python manage.py load_stations      # ~2 s: dedupes, geocodes and loads 6,626 US stations
+python manage.py runserver
+```
+
+Then try:
+
+```bash
+curl "http://127.0.0.1:8000/api/v1/route/?start=Chicago,%20IL&finish=Denver,%20CO"
+open "http://127.0.0.1:8000/api/v1/route/map/?start=Chicago,%20IL&finish=Denver,%20CO"
+```
+
+A Postman collection is in [`docs/postman_collection.json`](docs/postman_collection.json).
+
+Run the tests with `python manage.py test planner`.
+
+## API
+
+### `GET /api/v1/route/` or `POST /api/v1/route/` (JSON body)
+
+| Param | Required | Description |
+|---|---|---|
+| `start`, `finish` | yes | `"City, ST"` (`"Dallas, TX"`, `"St. Louis, Missouri"`), `"lat,lon"`, or a free-form US address |
+| `start_fuel_percent` | no | Fuel already in the tank, 0–100. Default `0` (start empty). |
+| `stop_cost_usd` | no | Cost in USD you assign to making one fuel stop (driver time). Default `5`. `0` gives the cheapest fuel no matter how many stops. |
+| `include_geometry` | no | `false` drops the GeoJSON `map` for a small response. Default `true`. |
+
+Response (abridged):
+
+```jsonc
+{
+  "map_url": "http://…/api/v1/route/map/?start=Chicago%2C+IL&finish=Denver%2C+CO",
+  "start":  {"label": "Chicago, IL", "lat": 41.85, "lon": -87.65, "resolved_by": "gazetteer"},
+  "finish": {"label": "Denver, CO", "lat": 39.739, "lon": -104.985, "resolved_by": "gazetteer"},
+  "vehicle": {"max_range_miles": 500, "mpg": 10, "tank_gallons": 50, "start_fuel_percent": 0},
+  "route": {"distance_miles": 1004.8, "duration_hours": 17.81},
+  "fuel_stops": [
+    {
+      "stop_number": 1,
+      "station": {"opis_id": 72438, "name": "QUIKTRIP #7208", "address": "I-290 EXIT 18A",
+                  "city": "Bellwood", "state": "IL", "lat": 41.881, "lon": -87.883},
+      "route_mile": 13.7, "distance_from_route_miles": 0.8,
+      "price_per_gallon": 3.079, "gallons": 30.78, "cost": 94.76,
+      "fuel_on_arrival_gallons": 0.13, "fuel_on_departure_gallons": 30.91
+    }
+  ],
+  "summary": {
+    "total_fuel_cost_usd": 298.63,
+    "total_gallons_used": 100.48,
+    "gallons_purchased_at_stops": 98.98,
+    "number_of_stops": 3,
+    "average_price_paid": 2.972,
+    "stations_considered": 158,
+    "average_price_on_route": 3.376,
+    "savings_vs_average_price_usd": 40.63
+  },
+  "map": {"type": "FeatureCollection", "features": ["route LineString", "start", "finish", "fuel stops"]},
+  "meta": {"routing_api_calls": 1, "cached": false, "routing_ms": 228.8, "compute_ms": 262.4, "assumptions": ["…"]}
+}
+```
+
+Errors use the shape `{"error": {"code", "message"}}`, with these codes:
+
+* `location_not_found` (400)
+* `location_outside_usa` (400)
+* `no_route_found` (422)
+* `infeasible_trip` (422): a gap of more than 500 miles with no stations
+* `routing_unavailable` (502)
+
+Bad parameters return the usual DRF 400 validation errors.
+
+### `GET /api/v1/route/map/`
+
+Takes the same parameters and returns an HTML page with a Leaflet map and a list of stops. It reads the cached plan, so opening it costs no routing call.
+
+## How it works
+
+```
+request ─► resolve start/finish ─► OSRM route (1 HTTP call, cached)
+           (offline gazetteer;      │
+            Nominatim fallback      ▼
+            for full addresses)  match stations to the route (KD-tree, ≤5 mi off-route)
+                                    │
+                                    ▼
+                                 choose stops (DP: fuel cost + stop cost)
+                                    │
+                                    ▼
+                                 exact purchase amounts (greedy, provably optimal)
+```
+
+### 1. Data loading (`manage.py load_stations`)
+
+* The price file has 8,151 rows. 620 of them are Canadian and are skipped.
+* Rows are deduplicated by `OPIS Truckstop ID`, keeping the **cheapest** rack price. That leaves 6,626 stations.
+* The file has no coordinates. Each station is geocoded to its town using a bundled gazetteer: `data/us_places.csv.gz`, 213k US places built from GeoNames with `manage.py build_gazetteer`.
+* Matching normalizes names (`St.` → `saint`, `Ft` → `fort`, `S Coffeyville` → `south coffeyville`), falls back to New England "Town of …" admin areas, then to fuzzy matching. 4 hand-checked overrides cover the rest.
+* **All 6,626 stations are geocoded, with no API calls**, in about 2 s. Calling a free geocoding API for 6.6k addresses would take hours, because of rate limits.
+
+### 2. Routing: one call
+
+The app calls OSRM (`router.project-osrm.org`, free, no key) once, with `overview=full&geometries=polyline6`. Polyline6 is about 6x smaller than GeoJSON on the wire. The route is cached under its rounded coordinates, and so is the whole plan.
+
+Set `OSRM_BASE_URL` to use a self-hosted OSRM.
+
+### 3. Stations along the route
+
+The route is resampled every 0.5 mi into a KD-tree of 3-D unit vectors, so chord distance tracks great-circle distance. A bounding-box filter cuts down the candidate stations, and one vectorized `query()` then gives each station its nearest route point.
+
+That nearest point gives the station's **mile along the route** and its **distance off the route**. Stations within `MAX_DETOUR_MILES` (5) count as eligible. This step takes a few milliseconds for a 35k-point route.
+
+### 4. Optimal refuelling
+
+**Exact greedy** (`optimizer.optimize_fuel_stops`). Fuel is measured in miles of range. At each station:
+
+1. If a *cheaper* station is reachable on a full tank, buy only enough fuel to reach the first such station.
+2. Otherwise, if the destination is reachable on a full tank, buy only enough to finish.
+3. Otherwise this station is the cheapest within reach. Fill the tank and drive to the cheapest station in range.
+
+This rule is optimal for linear prices on a fixed route. `test_matches_linear_programming_optimum_on_random_routes` checks it against `scipy.optimize.linprog` on 300 random instances.
+
+**Stop cost** (`optimizer.select_stops_with_stop_cost`). The strictly cheapest plan can stop to buy 0.9 gal and save $0.03. For New York → Los Angeles it makes 18 stops.
+
+A DP over (station, discretized fuel level in 0.1-gal steps) minimizes `fuel cost + stop_cost × stops`. The buy step for all fuel levels at once uses a running minimum (`min_{g≤h} dp[g] + (h−g)·p`), so each station costs O(levels) in numpy.
+
+The DP only *chooses the stations*. The exact greedy then sets the precise gallons on that set. With the default $5 per stop, NY → LA drops to **9 stops for $3 more fuel**. Pass `stop_cost_usd=0` to get the pure cheapest plan.
+
+## Assumptions
+
+* The vehicle starts **empty** by default. It may drive up to 15 miles to its first station. That fuel is billed at the first station's price, so `total_fuel_cost_usd` covers every gallon the trip burns (`distance / 10 mpg`).
+* With `start_fuel_percent > 0`, the fuel already in the tank counts as paid for.
+* The tank holds 50 gal (500 mi ÷ 10 MPG).
+* The detour from the route to a station (≤ 5 mi) is not added to distance or fuel.
+* Station positions are town centroids, because the source file only has highway and exit addresses.
+* Distances come from OSRM's road distance. Station positions along the route are scaled to that distance.
+
+## Project layout
+
+```
+config/                     settings (FUEL_PLANNER block), urls
+planner/
+  models.py                 FuelStation
+  views.py, serializers.py  REST endpoint + HTML map view
+  services/
+    planner.py              orchestration + response shape + caching
+    optimizer.py            greedy solver + stop-cost DP
+    station_index.py        in-memory station table, route matching (KD-tree)
+    routing.py              OSRM client, polyline decoder
+    locations.py            input parsing / geocoding
+    gazetteer.py            offline place lookup
+    geo.py                  haversine, densify, sphere helpers
+  management/commands/      load_stations, build_gazetteer
+  templates/planner/map.html Leaflet map
+  tests/                    optimizer (incl. LP property test), geo, API (routing mocked)
+data/                       fuel prices CSV, gazetteer, geocode overrides
+```
+
+## Configuration (env vars)
+
+| Variable | Default |
+|---|---|
+| `OSRM_BASE_URL` | `https://router.project-osrm.org` |
+| `NOMINATIM_URL` | `https://nominatim.openstreetmap.org/search` |
+| `MAX_DETOUR_MILES` | `5` |
+| `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOSTS` | dev defaults |
+
+The cache is the in-process `LocMemCache`. In production, point `CACHES` at Redis so all workers share it.
+
+## Data credits
+
+* Gazetteer: [GeoNames](https://www.geonames.org/) (CC BY 4.0).
+* Routing: [OSRM](https://project-osrm.org/).
+* Map tiles and Nominatim: © OpenStreetMap contributors.

@@ -1,0 +1,60 @@
+{
+  "info": {
+    "name": "Fuel Route Planner",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [{ "key": "base_url", "value": "http://127.0.0.1:8000" }],
+  "item": [
+    {
+      "name": "Plan route (GET) - New York to Los Angeles",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/v1/route/?start=New York, NY&finish=Los Angeles, CA",
+          "host": ["{{base_url}}"], "path": ["api", "v1", "route", ""],
+          "query": [{ "key": "start", "value": "New York, NY" }, { "key": "finish", "value": "Los Angeles, CA" }]
+        }
+      }
+    },
+    {
+      "name": "Plan route (POST) - Chicago to Denver, cheapest fuel regardless of stops",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{base_url}}/api/v1/route/", "host": ["{{base_url}}"], "path": ["api", "v1", "route", ""] },
+        "body": { "mode": "raw", "raw": "{\n  \"start\": \"Chicago, IL\",\n  \"finish\": \"Denver, CO\",\n  \"stop_cost_usd\": 0,\n  \"include_geometry\": false\n}" }
+      }
+    },
+    {
+      "name": "Plan route (POST) - coordinates, half tank at start",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{base_url}}/api/v1/route/", "host": ["{{base_url}}"], "path": ["api", "v1", "route", ""] },
+        "body": { "mode": "raw", "raw": "{\n  \"start\": \"25.7617,-80.1918\",\n  \"finish\": \"47.6062,-122.3321\",\n  \"start_fuel_percent\": 50\n}" }
+      }
+    },
+    {
+      "name": "Error - location outside USA",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/v1/route/?start=Toronto, ON&finish=Chicago, IL",
+          "host": ["{{base_url}}"], "path": ["api", "v1", "route", ""],
+          "query": [{ "key": "start", "value": "Toronto, ON" }, { "key": "finish", "value": "Chicago, IL" }]
+        }
+      }
+    },
+    {
+      "name": "Map (HTML) - open in a browser",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/v1/route/map/?start=New York, NY&finish=Los Angeles, CA",
+          "host": ["{{base_url}}"], "path": ["api", "v1", "route", "map", ""],
+          "query": [{ "key": "start", "value": "New York, NY" }, { "key": "finish", "value": "Los Angeles, CA" }]
+        }
+      }
+    }
+  ]
+}
