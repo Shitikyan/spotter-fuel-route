@@ -52,6 +52,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    'config.middleware.RequestLogMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
@@ -185,16 +186,28 @@ SPECTACULAR_SETTINGS = {
     'EXTERNAL_DOCS': {'description': 'Source code', 'url': 'https://github.com/Shitikyan/spotter-fuel-route'},
 }
 
-# In-process cache: route geometries and full plans are cached so repeated
-# requests (and the HTML map view) never hit the routing provider again.
-CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'fuel-planner',
-        'TIMEOUT': 60 * 60 * 24,
-        'OPTIONS': {'MAX_ENTRIES': 2000},
+# Routes, plans and throttle counters. With REDIS_URL (production) they are shared by all
+# gunicorn workers and survive restarts; without it, an in-process cache (local dev, tests).
+REDIS_URL = os.environ.get('REDIS_URL')
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'config.cache.ResilientRedisCache',
+            'LOCATION': REDIS_URL,
+            'KEY_PREFIX': 'fuel-planner',
+            'TIMEOUT': 60 * 60 * 24 * 7,
+            'OPTIONS': {'socket_connect_timeout': 1, 'socket_timeout': 1},
+        }
     }
-}
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'fuel-planner',
+            'TIMEOUT': 60 * 60 * 24,
+            'OPTIONS': {'MAX_ENTRIES': 2000},
+        }
+    }
 
 DATA_DIR = BASE_DIR / 'data'
 
@@ -206,6 +219,13 @@ FUEL_PLANNER = {
     # miles of the route line. Stations are geocoded to their town centroid,
     # so this also absorbs geocoding error.
     'MAX_DETOUR_MILES': float(os.environ.get('MAX_DETOUR_MILES', 5)),
+    # Most stations are at highway exits ("I-44, EXIT 283") but geocoded to their town centre.
+    # One within this distance whose highway the route is on at that point is snapped onto
+    # the route and costs SNAPPED_DETOUR_MILES (exit ramp and back).
+    'SNAP_RADIUS_MILES': 15.0,
+    'SNAPPED_DETOUR_MILES': 0.5,
+    # Other stations: detour = 2 x straight-line distance x this road-circuity factor.
+    'ROAD_CIRCUITY': 1.3,
     # The vehicle starts empty; it may drive this far to its first fill-up.
     'ORIGIN_GRACE_MILES': 15.0,
     # Default "price" of making a stop (driver time). Avoids plans that stop to buy one
@@ -221,6 +241,24 @@ FUEL_PLANNER = {
     # Fallback geocoder for free-form addresses not found in the offline gazetteer.
     'NOMINATIM_URL': os.environ.get('NOMINATIM_URL', 'https://nominatim.openstreetmap.org/search'),
     'HTTP_USER_AGENT': 'fuel-route-planner/1.0 (assessment project)',
+}
+
+# Logs: JSON lines in production (LOG_FORMAT=json, set in the Docker image), text locally.
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'json': {'()': 'config.logging.JsonFormatter'},
+        'text': {'format': '%(asctime)s %(levelname)s %(name)s: %(message)s'},
+    },
+    'handlers': {'console': {'class': 'logging.StreamHandler',
+                             'formatter': os.environ.get('LOG_FORMAT', 'text')}},
+    'root': {'handlers': ['console'], 'level': os.environ.get('LOG_LEVEL', 'INFO')},
+    'loggers': {
+        'django': {'handlers': [], 'level': 'INFO'},    # no second copy via Django's default handler
+        'django.server': {'level': 'WARNING'},          # runserver's own access log: ours is better
+        'django.request': {'level': 'ERROR'},           # 4xx are logged by RequestLogMiddleware
+    },
 }
 
 if not DEBUG:

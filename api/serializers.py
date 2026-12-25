@@ -113,7 +113,15 @@ class FuelStopSerializer(serializers.Serializer):
     stop_number = serializers.IntegerField()
     station = StationSerializer()
     route_mile = RoundedFloatField(1, help_text='Distance from the start along the route')
-    distance_from_route_miles = RoundedFloatField(1, source='offset_miles')
+    distance_from_route_miles = RoundedFloatField(
+        1, source='offset_miles', help_text="Straight-line distance from the route to the station's town centre")
+    detour_miles = RoundedFloatField(
+        1, help_text='Extra miles driven to reach the station and return to the route (fuel included in cost)')
+    highway = serializers.CharField(
+        allow_null=True, help_text='Set when the station is at an exit of the highway the route is on '
+                                   '(snapped onto the route), e.g. "I-80"')
+    lat = RoundedFloatField(5, help_text='Map position: on the route if snapped, else the town centre')
+    lon = RoundedFloatField(5)
     price_per_gallon = RoundedFloatField(3)
     gallons = RoundedFloatField(2, help_text='Gallons bought at this stop')
     cost = RoundedFloatField(2, help_text='USD spent at this stop')
@@ -123,7 +131,8 @@ class FuelStopSerializer(serializers.Serializer):
 
 class SummarySerializer(serializers.Serializer):
     total_fuel_cost_usd = RoundedFloatField(2, help_text='Total money spent on fuel for the trip')
-    total_gallons_used = RoundedFloatField(2, help_text='distance / MPG')
+    total_gallons_used = RoundedFloatField(2, help_text='(route distance + detours) / MPG')
+    detour_miles = RoundedFloatField(1, help_text='Extra miles driven to reach the fuel stops')
     gallons_purchased_at_stops = RoundedFloatField(2)
     number_of_stops = serializers.IntegerField()
     average_price_paid = RoundedFloatField(3, allow_null=True)

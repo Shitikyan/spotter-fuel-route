@@ -44,7 +44,11 @@ class RouteApiTests(ApiTestCase):
         total = sum(s['cost'] for s in data['fuel_stops'])
         # Starting empty, the 15 "grace" miles to the first station are billed at its price.
         self.assertAlmostEqual(data['summary']['total_fuel_cost_usd'], total + 1.5 * 3.50, delta=0.02)
-        self.assertAlmostEqual(data['summary']['total_gallons_used'], 53.0)
+        self.assertAlmostEqual(data['summary']['total_gallons_used'],
+                               (530 + data['summary']['detour_miles']) / 10, delta=0.01)
+        stop = data['fuel_stops'][0]
+        self.assertIsNone(stop['highway'])          # the fake route has no highway info
+        self.assertIn('detour_miles', stop)
         self.assertEqual(data['meta']['routing_api_calls'], 1)
 
     def test_second_request_is_cached_and_makes_no_routing_call(self):

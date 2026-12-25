@@ -49,7 +49,11 @@ class FuelStop:
     stop_number: int
     station: Station
     route_mile: float
-    offset_miles: float              # straight-line distance from the route
+    offset_miles: float              # straight-line distance from the route (town centre)
+    detour_miles: float              # extra miles driven to reach it and come back
+    highway: str | None              # set when snapped: the route's highway it sits on
+    lat: float                       # where the stop is drawn: the route point if snapped,
+    lon: float                       # otherwise the station's (town-centre) location
     gallons: float
     cost: float
     fuel_on_arrival_gallons: float
@@ -64,6 +68,7 @@ class FuelStop:
 class TripSummary:
     total_fuel_cost_usd: float
     total_gallons_used: float
+    detour_miles: float
     gallons_purchased_at_stops: float
     number_of_stops: int
     average_price_paid: float | None

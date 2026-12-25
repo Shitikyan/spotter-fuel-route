@@ -11,11 +11,17 @@ solution (no DP needed). Fuel is measured in miles of range. At each station ``i
 
 Runs in O(n * k) for n stations and k stations per tank range; with numpy this is a few
 milliseconds even for coast-to-coast routes.
+
+Two real-world costs break the pure greedy: a fixed cost per stop (driver time) and the
+detour to a station off the road (fuel burnt only if you stop there). For those,
+``select_stops`` runs a DP over (station, tank level) to choose *which* stations to stop
+at, and ``plan_purchases`` lays the chosen stops (with their detours) out on one line and
+runs the exact greedy on it for precise amounts.
 """
 from __future__ import annotations
 
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -27,6 +33,7 @@ class Candidate:
     key: int              # caller's identifier
     mile: float           # position along the route
     price: float          # USD / gallon
+    detour_miles: float = 0.0   # extra miles driven (there and back) if we stop here
 
 
 @dataclass(frozen=True)
@@ -47,6 +54,7 @@ class FuelPlan:
     initial_fuel_cost: float      # what that initial fuel is valued at (0 if pre-owned)
     billed_gallons: float         # every gallon included in total_cost
     total_cost: float
+    detour_miles: float = 0.0     # extra miles driven to reach the stations (in total_miles)
 
 
 _EPS = 1e-9
@@ -139,7 +147,7 @@ def optimize_fuel_stops(
 
 
 
-def select_stops_with_stop_cost(
+def select_stops(
     candidates: list[Candidate],
     total_miles: float,
     range_miles: float,
@@ -149,15 +157,16 @@ def select_stops_with_stop_cost(
     origin_grace_miles: float = 0.0,
     resolution_gallons: float = 0.1,
 ) -> list[Candidate]:
-    """Choose *which* stations to stop at when every stop also costs ``stop_cost`` USD.
+    """Choose *which* stations to stop at when every stop costs ``stop_cost`` USD plus the
+    fuel for its detour (``Candidate.detour_miles``, half on the way in, half back out).
 
     The pure-price optimum can include stops that buy a gallon to save a few cents; real
     drivers value their time. This DP minimises ``fuel cost + stop_cost * stops`` over a
     discretised tank (``resolution_gallons`` steps, consumption rounded *up* so every
-    plan it finds is feasible). The caller then runs the exact greedy on the chosen
+    plan it finds is feasible). The caller then runs ``plan_purchases`` on the chosen
     stations to get precise amounts.
 
-    State: cheapest cost to depart station i with fuel level h. Buying is
+    State: cheapest cost to be back on the route at station i with fuel level h. Buying is
     ``min_{g<=h} dp[g] + (h-g)*p``, computed for all h at once with a running minimum,
     so each station is O(levels) in numpy -> a few ms for hundreds of stations.
     """
@@ -176,8 +185,10 @@ def select_stops_with_stop_cost(
     dp = np.full(levels, inf)
     dp[min(int(np.floor((start_fuel_miles + grace) / mpg / q + 1e-9)), levels - 1)] = 0.0
 
-    def travel(arr: np.ndarray, miles: float) -> np.ndarray:
-        steps = int(np.ceil(miles / mpg / q - 1e-9))
+    def steps_for(miles: float) -> int:
+        return int(np.ceil(miles / mpg / q - 1e-9))
+
+    def travel(arr: np.ndarray, steps: int) -> np.ndarray:
         out = np.full(levels, inf)
         if steps < levels:
             out[:levels - steps] = arr[steps:]
@@ -188,27 +199,66 @@ def select_stops_with_stop_cost(
     steps_in: list[int] = []
     pos = 0.0
     for st in stations:
-        steps_in.append(int(np.ceil((st.mile - pos) / mpg / q - 1e-9)))
-        arr = travel(dp, st.mile - pos)
+        steps_in.append(steps_for(st.mile - pos))
+        arr = travel(dp, steps_in[-1])            # on the route, next to the station
         pos = st.mile
-        v = arr - k * q * st.price
+        half = steps_for(st.detour_miles / 2)
+        at_station = travel(arr, half)            # after driving over to it
+        v = at_station - k * q * st.price
         run_min = np.minimum.accumulate(v)
         argmin = np.maximum.accumulate(np.where(v <= run_min, k, 0))
-        buy = run_min + k * q * st.price + stop_cost
+        buy = travel(run_min + k * q * st.price + stop_cost, half)  # back on route
+        # Route level we arrived with, for each route level we leave with (if we bought).
+        from_level = np.zeros(levels, dtype=int)
+        if half < levels:
+            from_level[:levels - half] = argmin[half:] + half
         did_buy = buy < arr
         dp = np.where(did_buy, buy, arr)
         bought.append(did_buy)
-        source.append(np.where(did_buy, argmin, k))
+        source.append(np.where(did_buy, from_level, k))
 
-    final = travel(dp, total_miles - pos)
+    final = travel(dp, steps_for(total_miles - pos))
     if not np.isfinite(final).any():
         return stations  # discretisation too coarse for a tight gap: let the exact greedy decide
 
     # Walk back from the cheapest arrival level to recover the stations we bought at.
-    level = int(np.argmin(final)) + int(np.ceil((total_miles - pos) / mpg / q - 1e-9))
+    level = int(np.argmin(final)) + steps_for(total_miles - pos)
     chosen = []
     for i in range(len(stations) - 1, -1, -1):
         if bought[i][level]:
             chosen.append(stations[i])
         level = int(source[i][level]) + steps_in[i]
     return chosen[::-1]
+
+
+def plan_purchases(
+    stops: list[Candidate],
+    total_miles: float,
+    range_miles: float,
+    mpg: float,
+    start_fuel_miles: float = 0.0,
+    origin_grace_miles: float = 0.0,
+) -> FuelPlan:
+    """Exact purchases on a chosen set of stops, detours included.
+
+    Once the stops are fixed the trip is one line: each stop sits at its route mile plus
+    the detours of the stops before it plus half its own. The exact greedy runs on that
+    line. If it skips one of the stops (not needed after all), that detour is dropped and
+    the greedy runs again; the set only shrinks, so this ends within len(stops) rounds.
+    """
+    by_key = {c.key: c for c in stops}
+    current = sorted(stops, key=lambda c: (c.mile, c.price))
+    while True:
+        line, shift = [], 0.0
+        for c in current:
+            line.append(Candidate(c.key, c.mile + shift + c.detour_miles / 2, c.price))
+            shift += c.detour_miles
+        plan = optimize_fuel_stops(line, total_miles + shift, range_miles, mpg,
+                                   start_fuel_miles, origin_grace_miles)
+        used = {p.candidate.key for p in plan.purchases}
+        if used == {c.key for c in current}:
+            break
+        current = [c for c in current if c.key in used]
+    purchases = [Purchase(by_key[p.candidate.key], p.gallons, p.cost, p.fuel_on_arrival_miles,
+                          p.fuel_on_departure_miles) for p in plan.purchases]
+    return replace(plan, purchases=purchases, detour_miles=shift)

@@ -5,7 +5,7 @@ from django.test import SimpleTestCase
 from scipy.optimize import linprog
 
 from planner.services.exceptions import InfeasibleTrip
-from planner.services.optimizer import Candidate, optimize_fuel_stops, select_stops_with_stop_cost
+from planner.services.optimizer import Candidate, optimize_fuel_stops, plan_purchases, select_stops
 
 R, MPG = 500.0, 10.0
 
@@ -91,7 +91,7 @@ class StopCostSelectionTests(SimpleTestCase):
     def test_zero_stop_cost_keeps_optimal_cost(self):
         stations, total = self._route()
         best = optimize_fuel_stops(stations, total, R, MPG, origin_grace_miles=15)
-        chosen = select_stops_with_stop_cost(stations, total, R, MPG, 0.0, origin_grace_miles=15)
+        chosen = select_stops(stations, total, R, MPG, 0.0, origin_grace_miles=15)
         plan = optimize_fuel_stops(chosen, total, R, MPG, origin_grace_miles=15)
         # Discretised to 0.1 gal: within a few cents of the exact optimum.
         self.assertLess(plan.total_cost - best.total_cost, 1.0)
@@ -100,7 +100,58 @@ class StopCostSelectionTests(SimpleTestCase):
         stations, total = self._route()
         stops = []
         for stop_cost in (0.5, 5, 50):
-            chosen = select_stops_with_stop_cost(stations, total, R, MPG, stop_cost, origin_grace_miles=15)
+            chosen = select_stops(stations, total, R, MPG, stop_cost, origin_grace_miles=15)
             stops.append(len(optimize_fuel_stops(chosen, total, R, MPG, origin_grace_miles=15).purchases))
         self.assertEqual(stops, sorted(stops, reverse=True))
         self.assertLessEqual(stops[-1], int(np.ceil(total / R)) + 1)
+
+
+class DetourTests(SimpleTestCase):
+    """Stop cost + detour fuel: DP choice vs. brute force over every subset of stations."""
+
+    def _brute_force(self, stations, total, stop_cost):
+        best = float('inf')
+        for mask in range(1, 1 << len(stations)):
+            subset = [s for i, s in enumerate(stations) if mask >> i & 1]
+            try:
+                plan = plan_purchases(subset, total, R, MPG, origin_grace_miles=15)
+            except InfeasibleTrip:
+                continue
+            best = min(best, plan.total_cost + stop_cost * len(plan.purchases))
+        return best
+
+    def test_dp_matches_brute_force(self):
+        rng = random.Random(3)
+        checked = 0
+        for _ in range(40):
+            total = rng.uniform(600, 1300)
+            stations = [Candidate(0, 0.0, round(rng.uniform(3.0, 3.6), 3), rng.choice([0.5, 4.0]))]
+            stations += [Candidate(i, rng.uniform(0, total), round(rng.uniform(2.6, 3.6), 3),
+                                   rng.choice([0.5, 0.5, 3.0, 8.0])) for i in range(1, 8)]
+            stop_cost = rng.choice([0.0, 5.0])
+            brute = self._brute_force(stations, total, stop_cost)
+            if brute == float('inf'):
+                continue
+            plan = plan_purchases(select_stops(stations, total, R, MPG, stop_cost, origin_grace_miles=15),
+                                  total, R, MPG, origin_grace_miles=15)
+            got = plan.total_cost + stop_cost * len(plan.purchases)
+            self.assertGreaterEqual(got, brute - 1e-6)
+            self.assertLess(got - brute, 0.75)      # 0.1-gal discretisation
+            checked += 1
+        self.assertGreater(checked, 20)
+
+    def test_detour_fuel_is_bought_and_billed(self):
+        stations = [Candidate(0, 0.0, 3.0, 0.5), Candidate(1, 400.0, 3.0, 10.0)]
+        plan = plan_purchases(stations, 800.0, R, MPG, origin_grace_miles=15)
+        self.assertAlmostEqual(plan.detour_miles, 10.5)
+        self.assertAlmostEqual(plan.total_miles, 810.5)
+        self.assertAlmostEqual(plan.billed_gallons, 81.05)
+        self.assertAlmostEqual(plan.total_cost, 81.05 * 3.0)
+        self.assertEqual([p.candidate.mile for p in plan.purchases], [0.0, 400.0])   # real route miles
+
+    def test_unused_stop_drops_its_detour(self):
+        # Stop 1 is not needed (stop 0 can fill enough to finish): its detour is not counted.
+        stations = [Candidate(0, 0.0, 3.0, 0.5), Candidate(1, 100.0, 3.5, 10.0)]
+        plan = plan_purchases(stations, 300.0, R, MPG, origin_grace_miles=15)
+        self.assertEqual(len(plan.purchases), 1)
+        self.assertAlmostEqual(plan.detour_miles, 0.5)

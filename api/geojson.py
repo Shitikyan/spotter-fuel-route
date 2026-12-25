@@ -23,7 +23,8 @@ def feature_collection(plan: TripPlan) -> dict:
     for stop in plan.stops:
         st = stop.station
         features.append(_point(
-            st.lon, st.lat, kind='fuel_stop', stop_number=stop.stop_number, name=st.name, city=st.city,
+            stop.lon, stop.lat, kind='fuel_stop', stop_number=stop.stop_number,
+            highway=stop.highway, detour_miles=round(stop.detour_miles, 1), name=st.name, city=st.city,
             state=st.state, price_per_gallon=round(stop.price_per_gallon, 3), gallons=round(stop.gallons, 2),
             cost=_money(stop.cost), **{'marker-color': STOP_COLOR}))
     return {'type': 'FeatureCollection', 'features': features}

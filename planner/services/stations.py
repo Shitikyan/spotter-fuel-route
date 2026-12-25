@@ -15,6 +15,7 @@ from scipy.spatial import cKDTree
 
 from .domain import Station
 from .geo import chord_to_miles, densify, miles_to_chord, to_unit_xyz
+from .routing import parse_highways
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,8 @@ class RouteStation:
     index: int             # position in the repository
     route_mile: float      # distance along the route of the closest route point
     offset_miles: float    # straight-line distance from the route
+    route_lon: float       # the closest route point
+    route_lat: float
 
 
 class StationRepository:
@@ -33,6 +36,8 @@ class StationRepository:
         self.lon = np.array([s.lon for s in stations], dtype=float)
         self.price = np.array([s.price for s in stations], dtype=float)
         self._xyz = to_unit_xyz(self.lat, self.lon) if stations else np.empty((0, 3))
+        # Interstate / US highways named in the address ("I-44, EXIT 283" -> {"I-44"}).
+        self.highways = [parse_highways(s.address) for s in stations]
 
     @classmethod
     def from_db(cls) -> 'StationRepository':
@@ -77,7 +82,8 @@ class StationRepository:
                                     distance_upper_bound=miles_to_chord(max_offset_miles))
         hit = np.isfinite(chord)
         result = [
-            RouteStation(index=int(i), route_mile=float(cum_miles[n]), offset_miles=float(o))
+            RouteStation(index=int(i), route_mile=float(cum_miles[n]), offset_miles=float(o),
+                         route_lon=float(points[n, 0]), route_lat=float(points[n, 1]))
             for i, n, o in zip(candidates[hit], nearest[hit], chord_to_miles(chord[hit]), strict=True)
         ]
         result.sort(key=lambda s: (s.route_mile, self.price[s.index]))

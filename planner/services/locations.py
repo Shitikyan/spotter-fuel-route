@@ -59,7 +59,7 @@ def _nominatim(text: str) -> Location | None:
     try:
         resp = requests.get(
             cfg['NOMINATIM_URL'],
-            params={'q': text, 'format': 'jsonv2', 'countrycodes': 'us', 'limit': 1},
+            params={'q': text, 'format': 'jsonv2', 'countrycodes': 'us', 'limit': '1'},
             headers={'User-Agent': cfg['HTTP_USER_AGENT']},
             timeout=10,
         )
@@ -82,7 +82,7 @@ def resolve_location(text: str, field: str | None = None) -> Location:
         lat, lon = float(m.group(1)), float(m.group(2))
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
             raise LocationNotFound(f'Invalid coordinates "{text}". Use "lat,lon".', field)
-        loc = Location(text, f'{lat:.5f},{lon:.5f}', lat, lon, 'coordinates')
+        loc: Location | None = Location(text, f'{lat:.5f},{lon:.5f}', lat, lon, 'coordinates')
     elif _looks_non_us(text):
         raise LocationOutsideUSA(f'"{text}" is outside the USA. Start and finish must be in the USA.', field)
     else:
@@ -99,6 +99,7 @@ def resolve_location(text: str, field: str | None = None) -> Location:
                         f'Could not find "{text}". Try "City, ST" (e.g. "Dallas, TX") or "lat,lon".', field)
                 cache.set(cache_key, loc, None)
 
+    assert loc is not None
     if not in_usa(loc.lat, loc.lon):
         raise LocationOutsideUSA(f'"{text}" resolves outside the USA ({loc.lat:.4f}, {loc.lon:.4f}).', field)
     return loc

@@ -3,7 +3,9 @@ FROM python:3.13-slim
 ENV PYTHONUNBUFFERED=1 \
     HOME=/tmp \
     DJANGO_DEBUG=0 \
-    SQLITE_PATH=/app/db/db.sqlite3
+    SQLITE_PATH=/app/db/db.sqlite3 \
+    WEB_CONCURRENCY=1 \
+    LOG_FORMAT=json
 
 WORKDIR /app
 COPY requirements.txt .
@@ -22,9 +24,11 @@ USER app
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"
-# One process keeps the in-memory caches (gazetteer, stations, routes) shared by all
-# requests; threads give concurrency while requests wait on the routing API.
-# --preload imports Django, numpy/scipy and loads the gazetteer + stations before
-# accepting traffic, so the first request is as fast as the rest.
+# Workers = WEB_CONCURRENCY (gunicorn reads it). Use 1 with the in-process cache; with
+# REDIS_URL the route/plan cache is shared, so more workers add CPU parallelism. Threads
+# give concurrency while requests wait on the routing API. --preload loads Django,
+# numpy/scipy, the gazetteer and the stations once, before forking, so workers share
+# that memory and the first request is as fast as the rest. Requests are logged as JSON
+# by config.middleware.RequestLogMiddleware, so gunicorn's text access log is off.
 CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--preload", \
-     "--workers", "1", "--threads", "8", "--timeout", "60", "--access-logfile", "-"]
+     "--threads", "8", "--timeout", "60"]

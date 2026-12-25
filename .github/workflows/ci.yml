@@ -14,9 +14,11 @@ jobs:
         with:
           python-version: '3.13'
           cache: pip
-      - run: pip install -r requirements.txt ruff
+      - run: pip install -r requirements.txt ruff mypy
       - name: Lint
         run: ruff check .
+      - name: Type check
+        run: mypy
       - name: Migrate and load stations
         run: python manage.py migrate -v0 && python manage.py load_stations
       - name: OpenAPI schema is valid

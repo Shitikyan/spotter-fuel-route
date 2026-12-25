@@ -1,4 +1,5 @@
 """REST endpoint: validate input -> TripPlanner -> render with the response serializer."""
+import logging
 from urllib.parse import urlencode
 
 from django.urls import reverse
@@ -11,6 +12,8 @@ from planner.services.planner import get_trip_planner
 
 from .schema import plan_route_get, plan_route_post
 from .serializers import RoutePlanResponseSerializer, RouteRequestSerializer
+
+logger = logging.getLogger(__name__)
 
 
 def error_response(exc: PlannerError) -> Response:
@@ -57,6 +60,8 @@ class RoutePlanView(APIView):
             result = get_trip_planner().plan(params['start'], params['finish'],
                                              params['start_fuel_percent'], params['stop_cost_usd'])
         except PlannerError as exc:
+            logger.info('plan rejected: %s', exc, extra={'event': 'plan_error', 'code': exc.code,
+                                                          'start': params['start'], 'finish': params['finish']})
             return error_response(exc)
 
         map_url = request.build_absolute_uri(f"{reverse('route-map')}?{map_query(params)}")

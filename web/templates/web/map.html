@@ -47,6 +47,7 @@
       <div class="stop" data-stop="{{ s.stop_number }}">
         <div><span class="n">{{ s.stop_number }}</span><b>{{ s.station.name }}</b></div>
         <div class="muted">{{ s.station.address }}, {{ s.station.city }}, {{ s.station.state }} · mile {{ s.route_mile }}</div>
+        <div class="muted">{% if s.highway %}On {{ s.highway }} (exit){% else %}{{ s.detour_miles }} mi detour{% endif %}</div>
         <div class="row"><span>{{ s.gallons }} gal × ${{ s.price_per_gallon }}</span><b>${{ s.cost|floatformat:2 }}</b></div>
       </div>
     {% empty %}
@@ -76,10 +77,10 @@
     L.marker([plan.finish.lat, plan.finish.lon], { icon: pin('#c62828', 'B') }).addTo(map).bindPopup(`<b>Finish</b><br>${plan.finish.label}`);
     const markers = {};
     for (const s of plan.fuel_stops) {
-      markers[s.stop_number] = L.marker([s.station.lat, s.station.lon], { icon: pin('#1565c0', s.stop_number) })
+      markers[s.stop_number] = L.marker([s.lat, s.lon], { icon: pin('#1565c0', s.stop_number) })
         .addTo(map)
         .bindPopup(`<b>${s.stop_number}. ${s.station.name}</b><br>${s.station.city}, ${s.station.state}<br>` +
-                   `$${s.price_per_gallon}/gal · ${s.gallons} gal · <b>$${s.cost.toFixed(2)}</b><br>mile ${s.route_mile}`);
+                   `$${s.price_per_gallon}/gal · ${s.gallons} gal · <b>$${s.cost.toFixed(2)}</b><br>mile ${s.route_mile} · ${s.highway ? 'exit on ' + s.highway : s.detour_miles + ' mi detour'}`);
     }
     map.fitBounds(line.getBounds(), { padding: [30, 30] });
     document.querySelectorAll('.stop').forEach(el => el.addEventListener('click', () => {
