@@ -7,6 +7,7 @@ from rest_framework import serializers
 from planner.services.gazetteer import normalize_place
 
 from .geojson import feature_collection
+from .rounding import round_half_up
 
 _COORDS_RE = re.compile(r'^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$')
 _ALLOWED_CHARS_RE = re.compile(r"^[\w\s,.'#&()/-]+$", re.UNICODE)
@@ -70,8 +71,7 @@ class RoundedFloatField(serializers.FloatField):
         super().__init__(**kwargs)
 
     def to_representation(self, value):
-        # The tiny epsilon keeps 2.675 -> 2.68 (binary floats round half-down otherwise).
-        return None if value is None else round(float(value) + 1e-9, self.decimals)
+        return None if value is None else round_half_up(value, self.decimals)
 
 
 class LocationSerializer(serializers.Serializer):

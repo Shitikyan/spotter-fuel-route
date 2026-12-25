@@ -60,6 +60,17 @@ class FuelPlan:
 _EPS = 1e-9
 
 
+def _prepare(candidates: list[Candidate], total_miles: float, range_miles: float,
+             start_fuel_miles: float, origin_grace_miles: float) -> tuple[list[Candidate], float, float]:
+    """Shared setup for both solvers: stations on the route sorted by mile (same-mile ties
+    cheapest first), the start fuel clamped to the tank, and the grace miles still needed.
+    """
+    stations = sorted((c for c in candidates if 0.0 <= c.mile <= total_miles), key=lambda c: (c.mile, c.price))
+    start_fuel_miles = min(max(start_fuel_miles, 0.0), range_miles)
+    grace = max(origin_grace_miles - start_fuel_miles, 0.0)
+    return stations, start_fuel_miles, grace
+
+
 def optimize_fuel_stops(
     candidates: list[Candidate],
     total_miles: float,
@@ -77,12 +88,9 @@ def optimize_fuel_stops(
     """
     if range_miles <= 0 or mpg <= 0:
         raise ValueError('range_miles and mpg must be positive')
-    start_fuel_miles = min(max(start_fuel_miles, 0.0), range_miles)
-    grace = max(origin_grace_miles - start_fuel_miles, 0.0)
-
-    # Same-mile ties: cheapest first, so "first cheaper station" is also the cheapest there.
-    stations = sorted((c for c in candidates if 0.0 <= c.mile <= total_miles),
-                      key=lambda c: (c.mile, c.price))
+    # Same-mile ties come cheapest first, so "first cheaper station" is also the cheapest there.
+    stations, start_fuel_miles, grace = _prepare(candidates, total_miles, range_miles,
+                                                 start_fuel_miles, origin_grace_miles)
     miles = [c.mile for c in stations]
 
     purchases: list[Purchase] = []
@@ -175,8 +183,8 @@ def select_stops(
     ``min_{g<=h} dp[g] + (h-g)*p``, computed for all h at once with a running minimum,
     so each station is O(levels) in numpy -> a few ms for hundreds of stations.
     """
-    stations = sorted((c for c in candidates if 0.0 <= c.mile <= total_miles),
-                      key=lambda c: (c.mile, c.price))
+    stations, start_fuel_miles, grace = _prepare(candidates, total_miles, range_miles,
+                                                 start_fuel_miles, origin_grace_miles)
     if not stations:
         return []
     q = resolution_gallons
@@ -185,8 +193,6 @@ def select_stops(
     k = np.arange(levels)
     inf = np.inf
 
-    start_fuel_miles = min(max(start_fuel_miles, 0.0), range_miles)
-    grace = max(origin_grace_miles - start_fuel_miles, 0.0)
     dp = np.full(levels, inf)
     dp[min(int(np.floor((start_fuel_miles + grace) / mpg / q + 1e-9)), levels - 1)] = 0.0
 

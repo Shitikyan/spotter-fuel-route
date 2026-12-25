@@ -1,11 +1,9 @@
 """GeoJSON rendering of a TripPlan (paste the output into geojson.io or any GIS tool)."""
 from planner.services.domain import TripPlan
 
+from .rounding import round_half_up
+
 START_COLOR, FINISH_COLOR, STOP_COLOR = '#2e7d32', '#c62828', '#1565c0'
-
-
-def _money(x: float) -> float:
-    return round(x + 1e-9, 2)
 
 
 def _point(lon: float, lat: float, **properties) -> dict:
@@ -24,7 +22,10 @@ def feature_collection(plan: TripPlan) -> dict:
         st = stop.station
         features.append(_point(
             stop.lon, stop.lat, kind='fuel_stop', stop_number=stop.stop_number,
-            highway=stop.highway, detour_miles=round(stop.detour_miles, 1), name=st.name, city=st.city,
-            state=st.state, price_per_gallon=round(stop.price_per_gallon, 3), gallons=round(stop.gallons, 2),
-            cost=_money(stop.cost), **{'marker-color': STOP_COLOR}))
+            name=st.name, city=st.city, state=st.state, highway=stop.highway,
+            detour_miles=round_half_up(stop.detour_miles, 1),
+            price_per_gallon=round_half_up(stop.price_per_gallon, 3),
+            gallons=round_half_up(stop.gallons, 2),
+            cost=round_half_up(stop.cost, 2),
+            **{'marker-color': STOP_COLOR}))
     return {'type': 'FeatureCollection', 'features': features}

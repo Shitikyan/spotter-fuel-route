@@ -1,5 +1,4 @@
 """REST endpoint: validate input -> TripPlanner -> render with the response serializer."""
-import logging
 from urllib.parse import urlencode
 
 from django.urls import reverse
@@ -7,20 +6,9 @@ from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
-from planner.services.exceptions import PlannerError
-from planner.services.planner import get_trip_planner
-
+from .planning import plan_from_request
 from .schema import plan_route_get, plan_route_post
-from .serializers import RoutePlanResponseSerializer, RouteRequestSerializer
-
-logger = logging.getLogger(__name__)
-
-
-def error_response(exc: PlannerError) -> Response:
-    error = {'code': exc.code, 'message': str(exc)}
-    if exc.field:
-        error['field'] = exc.field
-    return Response({'error': error}, status=exc.status_code)
+from .serializers import RoutePlanResponseSerializer
 
 
 def map_query(params: dict) -> str:
@@ -53,17 +41,8 @@ class RoutePlanView(APIView):
         return self._plan(request, request.data)
 
     def _plan(self, request, data):
-        serializer = RouteRequestSerializer(data=data)
-        serializer.is_valid(raise_exception=True)
-        params = serializer.validated_data
-        try:
-            result = get_trip_planner().plan(params['start'], params['finish'],
-                                             params['start_fuel_percent'], params['stop_cost_usd'])
-        except PlannerError as exc:
-            logger.info('plan rejected: %s', exc, extra={'event': 'plan_error', 'code': exc.code,
-                                                          'start': params['start'], 'finish': params['finish']})
-            return error_response(exc)
-
+        # Bad input and impossible trips raise; api.exception_handler renders every error.
+        result, params = plan_from_request(data)
         map_url = request.build_absolute_uri(f"{reverse('route-map')}?{map_query(params)}")
         body = RoutePlanResponseSerializer(
             result, context={'map_url': map_url, 'include_geometry': params['include_geometry']}).data

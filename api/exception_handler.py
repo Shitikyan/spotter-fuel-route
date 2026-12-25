@@ -1,6 +1,19 @@
-"""One error shape for every API error: {"error": {"code", "message", "field"?, "fields"?}}."""
+"""One error shape for every API error: {"error": {"code", "message", "field"?, "fields"?}}.
+
+Handles DRF's own errors (validation, throttling, 404...) and the planner's domain errors,
+so views never build error responses by hand. The planner itself stays free of HTTP code:
+each ``PlannerError`` subclass only declares its ``code`` and ``status_code``.
+"""
+import logging
+from typing import Any
+
 from rest_framework import exceptions
+from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_exception_handler
+
+from planner.services.exceptions import PlannerError
+
+logger = logging.getLogger(__name__)
 
 
 def _flatten(detail) -> dict[str, list[str]]:
@@ -10,6 +23,13 @@ def _flatten(detail) -> dict[str, list[str]]:
 
 
 def api_exception_handler(exc, context):
+    if isinstance(exc, PlannerError):
+        logger.info('plan rejected: %s', exc, extra={'event': 'plan_error', 'code': exc.code, 'field': exc.field})
+        error: dict[str, Any] = {'code': exc.code, 'message': str(exc)}
+        if exc.field:
+            error['field'] = exc.field
+        return Response({'error': error}, status=exc.status_code)
+
     response = drf_exception_handler(exc, context)
     if response is None:
         return None

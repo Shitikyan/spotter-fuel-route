@@ -149,13 +149,15 @@ class TripPlanner:
         # 1) choose which stations are worth a stop (price vs. stop cost and detour fuel),
         # 2) compute exact purchase amounts on those stations, detours included,
         # 3) drop any stop that costs more (detour + stop cost) than it saves.
-        try:
-            chosen = select_stops(candidates, stop_cost=stop_cost, **trip)
-            return prune_stops(chosen, stop_cost, **trip)
-        except InfeasibleTrip:
-            # The fast grid accepted a leg a hair too long: redo it rounding every leg up.
-            chosen = select_stops(candidates, stop_cost=stop_cost, conservative=True, **trip)
-            return prune_stops(chosen, stop_cost, **trip)
+        # If the fast grid accepted a leg a hair too long, redo it rounding every leg up.
+        for conservative in (False, True):
+            try:
+                chosen = select_stops(candidates, stop_cost=stop_cost, conservative=conservative, **trip)
+                return prune_stops(chosen, stop_cost, **trip)
+            except InfeasibleTrip:
+                if conservative:
+                    raise
+        raise AssertionError('unreachable')
 
     def _build_plan(self, origin: Location, destination: Location, vehicle: Vehicle, stop_cost: float,
                     route: Route, matched: dict[int, MatchedStation], candidates: list[Candidate],
