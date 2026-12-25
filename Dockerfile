@@ -20,6 +20,8 @@ RUN mkdir -p /app/db \
 USER app
 
 EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"
 # One process keeps the in-memory caches (gazetteer, stations, routes) shared by all
 # requests; threads give concurrency while requests wait on the routing API.
 # --preload imports Django, numpy/scipy and loads the gazetteer + stations before

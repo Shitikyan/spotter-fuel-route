@@ -1,5 +1,7 @@
 # Fuel Route Planner API
 
+[![CI](https://github.com/Shitikyan/spotter-fuel-route/actions/workflows/ci.yml/badge.svg)](https://github.com/Shitikyan/spotter-fuel-route/actions/workflows/ci.yml)
+
 A Django REST API that takes a start and finish location in the USA and returns:
 
 * the driving route, as GeoJSON and as an interactive map page;
@@ -113,13 +115,18 @@ Every error, validation errors included, has the shape `{"error": {"code", "mess
 * `same_location` (400): start and finish resolve to the same place
 * `no_route_found` (422)
 * `infeasible_trip` (422): a gap of more than 500 miles with no stations
-* `routing_unavailable` (502)
+* `routing_unavailable` (502): after one automatic retry
+* `throttled` (429): more than 30 plans a minute from one client IP; a `Retry-After` header is set
 
 
 
 ### `GET /map/` (HTML)
 
 Takes the same parameters and returns an HTML page with a Leaflet map and a list of stops. It reads the cached plan, so opening it costs no routing call. The old address, `/api/v1/route/map/`, redirects here.
+
+### `GET /healthz`
+
+Liveness probe for Docker and uptime monitors: `{"status": "ok", "stations": 6626}`, or 503 if no stations are loaded.
 
 ## How it works
 
@@ -148,7 +155,7 @@ request ─► resolve start/finish ─► OSRM route (1 HTTP call, cached)
 
 The app calls OSRM (`router.project-osrm.org`, free, no key) once, with `overview=full&geometries=polyline6`. Polyline6 is about 6x smaller than GeoJSON on the wire. The route is cached under its rounded coordinates, and so is the whole plan.
 
-Set `OSRM_BASE_URL` to use a self-hosted OSRM.
+If the request hits a network error, HTTP 429 or a 5xx, it's retried once with a short backoff. Set `OSRM_BASE_URL` to use a self-hosted OSRM.
 
 ### 3. Stations along the route
 
@@ -230,6 +237,9 @@ data/                         fuel prices CSV, gazetteer, geocode overrides
 | `NOMINATIM_URL` | `https://nominatim.openstreetmap.org/search` |
 | `MAX_DETOUR_MILES` | `5` |
 | `ROUTING_PROVIDER` | `planner.services.routing.OSRMProvider` |
+| `OSRM_RETRIES` | `1` |
+| `ROUTE_PLAN_RATE` | `30/min` per client IP |
+| `NUM_PROXIES` | unset (proxies that append to `X-Forwarded-For`; `2` behind Cloudflare + nginx) |
 | `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOSTS` | dev defaults |
 
 The cache is the in-process `LocMemCache`. In production, point `CACHES` at Redis so all workers share it.

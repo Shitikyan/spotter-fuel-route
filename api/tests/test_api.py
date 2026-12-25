@@ -112,3 +112,22 @@ class RouteApiTests(ApiTestCase):
         resp = self.client.get('/api/v1/route/map/', {'start': 'A, TX', 'finish': 'B, TX'})
         self.assertEqual(resp.status_code, 301)
         self.assertTrue(resp['Location'].startswith('/map/?'))
+
+
+class HealthTests(ApiTestCase):
+    def test_healthz_reports_stations(self):
+        resp = self.client.get(reverse('healthz'))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()['status'], 'ok')
+        self.assertGreater(resp.json()['stations'], 0)
+
+
+class ThrottleTests(ApiTestCase):
+    def test_route_plan_is_rate_limited_per_client(self):
+        params = {'start': '40.0,-100.0', 'finish': '40.0,-90.0'}
+        with mock.patch('api.views.RoutePlanThrottle.get_rate', return_value='2/min'):
+            codes = [self.client.get(reverse('route-plan'), params).status_code for _ in range(3)]
+            resp = self.client.get(reverse('route-plan'), params)
+        self.assertEqual(codes, [200, 200, 429])
+        self.assertEqual(resp.json()['error']['code'], 'throttled')
+        self.assertIn('Retry-After', resp.headers)

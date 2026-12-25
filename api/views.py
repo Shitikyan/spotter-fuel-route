@@ -3,6 +3,7 @@ from urllib.parse import urlencode
 
 from django.urls import reverse
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
 from planner.services.exceptions import PlannerError
@@ -29,8 +30,16 @@ def map_query(params: dict) -> str:
     return urlencode(query)
 
 
+class RoutePlanThrottle(AnonRateThrottle):
+    """Per-client-IP limit on planning requests (``DEFAULT_THROTTLE_RATES['route_plan']``)."""
+
+    scope = 'route_plan'
+
+
 class RoutePlanView(APIView):
     """Plan a trip: route + cheapest fuel stops + total fuel cost."""
+
+    throttle_classes = [RoutePlanThrottle]
 
     @plan_route_get
     def get(self, request):

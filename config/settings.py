@@ -154,6 +154,11 @@ REST_FRAMEWORK = {
     'UNAUTHENTICATED_USER': None,
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'EXCEPTION_HANDLER': 'api.exception_handler.api_exception_handler',
+    # Planning calls a free public routing server: rate-limit it per client IP.
+    'DEFAULT_THROTTLE_RATES': {'route_plan': os.environ.get('ROUTE_PLAN_RATE', '30/min')},
+    # Proxies in front of the app that append to X-Forwarded-For (Cloudflare + nginx = 2),
+    # so throttling sees the real client IP. Unset locally: use REMOTE_ADDR.
+    'NUM_PROXIES': int(os.environ['NUM_PROXIES']) if os.environ.get('NUM_PROXIES') else None,
 }
 
 SPECTACULAR_SETTINGS = {
@@ -211,6 +216,8 @@ FUEL_PLANNER = {
     # OSRM HTTP API. The public demo server needs no key.
     'OSRM_BASE_URL': os.environ.get('OSRM_BASE_URL', 'https://router.project-osrm.org'),
     'OSRM_TIMEOUT_SECONDS': 20,
+    # Extra attempts on a network error, HTTP 429 or 5xx from the routing server.
+    'OSRM_RETRIES': int(os.environ.get('OSRM_RETRIES', 1)),
     # Fallback geocoder for free-form addresses not found in the offline gazetteer.
     'NOMINATIM_URL': os.environ.get('NOMINATIM_URL', 'https://nominatim.openstreetmap.org/search'),
     'HTTP_USER_AGENT': 'fuel-route-planner/1.0 (assessment project)',
@@ -225,5 +232,5 @@ if not DEBUG:
 # app finders, so its "no STATIC_ROOT directory" warning is just noise.
 import warnings  # noqa: E402
 
-warnings.filterwarnings('ignore', message='No directory at', module='whitenoise.base')
+warnings.filterwarnings('ignore', message='No directory at')
 WHITENOISE_USE_FINDERS = DEBUG

@@ -6,6 +6,8 @@ adding a fallback) means writing one class with a ``route()`` method and pointin
 """
 from __future__ import annotations
 
+import logging
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Protocol
@@ -18,6 +20,8 @@ from django.utils.module_loading import import_string
 
 from .exceptions import NoRouteFound, RoutingUnavailable
 from .geo import METERS_PER_MILE
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -59,29 +63,50 @@ def decode_polyline(encoded: str, precision: int = 6) -> np.ndarray:
 
 
 class OSRMProvider:
-    """OSRM HTTP API (the public demo server needs no key). One request per route."""
+    """OSRM HTTP API (the public demo server needs no key). One request per route.
+
+    A network error, HTTP 429 or 5xx is retried ``retries`` times with a short backoff; the
+    public server occasionally drops a request under load.
+    """
 
     name = 'osrm'
+    RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 
     def __init__(self, base_url: str, timeout: float = 20, user_agent: str = 'fuel-route-planner',
-                 session: requests.Session | None = None):
+                 session: requests.Session | None = None, retries: int = 1, backoff_seconds: float = 0.5):
         self.base_url = base_url.rstrip('/')
         self.timeout = timeout
         self.user_agent = user_agent
         self.session = session or requests.Session()
+        self.retries = retries
+        self.backoff_seconds = backoff_seconds
+
+    def _get(self, url: str) -> requests.Response:
+        for attempt in range(self.retries + 1):
+            last = attempt == self.retries
+            try:
+                resp = self.session.get(
+                    url,
+                    # polyline6 is ~6x smaller on the wire than GeoJSON coordinates.
+                    params={'overview': 'full', 'geometries': 'polyline6', 'steps': 'false',
+                            'alternatives': 'false'},
+                    headers={'User-Agent': self.user_agent},
+                    timeout=self.timeout,
+                )
+            except requests.RequestException as exc:
+                if last:
+                    raise RoutingUnavailable(f'Routing service unreachable: {exc.__class__.__name__}') from exc
+                logger.warning('OSRM request failed (%s), retrying', exc.__class__.__name__)
+            else:
+                if last or resp.status_code not in self.RETRY_STATUSES:
+                    return resp
+                logger.warning('OSRM returned HTTP %s, retrying', resp.status_code)
+            time.sleep(self.backoff_seconds * (2 ** attempt))
+        raise AssertionError('unreachable')
 
     def route(self, start_lat: float, start_lon: float, end_lat: float, end_lon: float) -> Route:
         url = f'{self.base_url}/route/v1/driving/{start_lon:.6f},{start_lat:.6f};{end_lon:.6f},{end_lat:.6f}'
-        try:
-            resp = self.session.get(
-                url,
-                # polyline6 is ~6x smaller on the wire than GeoJSON coordinates.
-                params={'overview': 'full', 'geometries': 'polyline6', 'steps': 'false', 'alternatives': 'false'},
-                headers={'User-Agent': self.user_agent},
-                timeout=self.timeout,
-            )
-        except requests.RequestException as exc:
-            raise RoutingUnavailable(f'Routing service unreachable: {exc.__class__.__name__}') from exc
+        resp = self._get(url)
 
         try:
             payload = resp.json()
@@ -123,5 +148,5 @@ def get_router() -> CachedRouter:
     cfg = settings.FUEL_PLANNER
     provider_cls = import_string(cfg['ROUTING_PROVIDER'])
     provider = provider_cls(base_url=cfg['OSRM_BASE_URL'], timeout=cfg['OSRM_TIMEOUT_SECONDS'],
-                            user_agent=cfg['HTTP_USER_AGENT'])
+                            user_agent=cfg['HTTP_USER_AGENT'], retries=cfg['OSRM_RETRIES'])
     return CachedRouter(provider)
