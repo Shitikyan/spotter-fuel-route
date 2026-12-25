@@ -183,7 +183,9 @@ This rule is optimal for linear prices on a fixed route. `test_matches_linear_pr
 
 A DP over (station, discretized fuel level in 0.1-gal steps) minimizes `fuel cost + stop_cost × stops`. Stopping at a station drives half its detour, buys fuel, then drives the other half back. The buy step for all fuel levels at once uses a running minimum (`min_{g≤h} dp[g] + (h−g)·p`), so each station costs O(levels) in numpy.
 
-The DP only *chooses the stations*. `plan_purchases` lays the chosen stops and their detours out on one line, and the exact greedy sets the precise gallons. `DetourTests` checks the result against brute force over every subset of stations. With `stop_cost_usd=0`, New York → Los Angeles takes 11 stops for $851.68 of fuel. With the default $5 per stop it takes **7 stops for $857.29**.
+Fuel use is measured on an absolute grid along the route, so the rounding never accumulates from one station to the next. The DP only *chooses the stations*. `plan_purchases` lays the chosen stops and their detours out on one line, and the exact greedy sets the precise gallons. `prune_stops` then drops any stop whose detour and stop cost outweigh what it saves, checking each removal with the exact solver.
+
+**Verified against exact solvers.** `DetourTests` compares the result with brute force over every subset of stations. `MilpComparisonTests` compares it with a mixed-integer LP (scipy/HiGHS) on random 60-station trips. On the real trips (NY→LA, Chicago→Denver, Miami→Seattle, Dallas→Atlanta, Boston→SF) with the default $5 stop cost, the plan equals the MILP optimum to the cent. With `stop_cost_usd=0` it's within $0.18. New York → Los Angeles: **7 stops, $856.00** (or 13 stops and $851.59 with `stop_cost_usd=0`).
 
 ## Assumptions
 

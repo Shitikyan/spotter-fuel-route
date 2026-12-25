@@ -155,16 +155,21 @@ def select_stops(
     stop_cost: float,
     start_fuel_miles: float = 0.0,
     origin_grace_miles: float = 0.0,
-    resolution_gallons: float = 0.1,
+    resolution_gallons: float = 0.05,
+    conservative: bool = False,
 ) -> list[Candidate]:
     """Choose *which* stations to stop at when every stop costs ``stop_cost`` USD plus the
     fuel for its detour (``Candidate.detour_miles``, half on the way in, half back out).
 
     The pure-price optimum can include stops that buy a gallon to save a few cents; real
     drivers value their time. This DP minimises ``fuel cost + stop_cost * stops`` over a
-    discretised tank (``resolution_gallons`` steps, consumption rounded *up* so every
-    plan it finds is feasible). The caller then runs ``plan_purchases`` on the chosen
-    stations to get precise amounts.
+    discretised tank (``resolution_gallons`` steps). Fuel use is measured on an absolute
+    grid along the route, so rounding never accumulates from one station to the next (the
+    error stays under one step for the whole trip). That can very rarely accept a leg that
+    is a fraction of a step too long; ``conservative=True`` rounds every leg up instead,
+    which is always feasible but biased against long hops. The caller then runs
+    ``plan_purchases`` on the chosen stations for precise amounts (and falls back to the
+    conservative mode if that turns out infeasible).
 
     State: cheapest cost to be back on the route at station i with fuel level h. Buying is
     ``min_{g<=h} dp[g] + (h-g)*p``, computed for all h at once with a running minimum,
@@ -188,6 +193,15 @@ def select_stops(
     def steps_for(miles: float) -> int:
         return int(np.ceil(miles / mpg / q - 1e-9))
 
+    def grid(mile: float) -> int:              # absolute position on the fuel grid
+        return int(np.ceil(mile / mpg / q - 1e-9))
+
+    def leg_steps(from_mile: float, to_mile: float) -> int:
+        return steps_for(to_mile - from_mile) if conservative else grid(to_mile) - grid(from_mile)
+
+    def detour_steps(miles: float) -> int:
+        return steps_for(miles) if conservative else int(round(miles / mpg / q))
+
     def travel(arr: np.ndarray, steps: int) -> np.ndarray:
         out = np.full(levels, inf)
         if steps < levels:
@@ -199,10 +213,10 @@ def select_stops(
     steps_in: list[int] = []
     pos = 0.0
     for st in stations:
-        steps_in.append(steps_for(st.mile - pos))
+        steps_in.append(leg_steps(pos, st.mile))
         arr = travel(dp, steps_in[-1])            # on the route, next to the station
         pos = st.mile
-        half = steps_for(st.detour_miles / 2)
+        half = detour_steps(st.detour_miles / 2)
         at_station = travel(arr, half)            # after driving over to it
         v = at_station - k * q * st.price
         run_min = np.minimum.accumulate(v)
@@ -217,12 +231,13 @@ def select_stops(
         bought.append(did_buy)
         source.append(np.where(did_buy, from_level, k))
 
-    final = travel(dp, steps_for(total_miles - pos))
+    last_leg = leg_steps(pos, total_miles)
+    final = travel(dp, last_leg)
     if not np.isfinite(final).any():
         return stations  # discretisation too coarse for a tight gap: let the exact greedy decide
 
     # Walk back from the cheapest arrival level to recover the stations we bought at.
-    level = int(np.argmin(final)) + steps_for(total_miles - pos)
+    level = int(np.argmin(final)) + last_leg
     chosen = []
     for i in range(len(stations) - 1, -1, -1):
         if bought[i][level]:
@@ -262,3 +277,40 @@ def plan_purchases(
     purchases = [Purchase(by_key[p.candidate.key], p.gallons, p.cost, p.fuel_on_arrival_miles,
                           p.fuel_on_departure_miles) for p in plan.purchases]
     return replace(plan, purchases=purchases, detour_miles=shift)
+
+
+def prune_stops(
+    stops: list[Candidate],
+    stop_cost: float,
+    total_miles: float,
+    range_miles: float,
+    mpg: float,
+    start_fuel_miles: float = 0.0,
+    origin_grace_miles: float = 0.0,
+) -> FuelPlan:
+    """Exact plan on ``stops``, then drop any stop whose removal makes the trip cheaper.
+
+    The DP chooses stops on a 0.05-gal grid; a stop that buys a few gallons can survive
+    the rounding while costing more in detour fuel (and stop cost) than it saves. Each
+    removal is checked with the exact solver, and the loop repeats until nothing improves.
+    """
+    trip = dict(total_miles=total_miles, range_miles=range_miles, mpg=mpg,
+                start_fuel_miles=start_fuel_miles, origin_grace_miles=origin_grace_miles)
+    best = plan_purchases(stops, **trip)
+
+    def score(plan: FuelPlan) -> float:
+        return plan.total_cost + stop_cost * len(plan.purchases)
+
+    improved = True
+    while improved:
+        improved = False
+        used = [p.candidate for p in best.purchases]
+        for drop in sorted(used, key=lambda c: min(p.gallons for p in best.purchases if p.candidate is c)):
+            try:
+                trial = plan_purchases([c for c in used if c is not drop], **trip)
+            except InfeasibleTrip:
+                continue
+            if score(trial) < score(best) - 1e-9:
+                best, improved = trial, True
+                break
+    return best

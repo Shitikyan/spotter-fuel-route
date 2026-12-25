@@ -155,3 +155,56 @@ class DetourTests(SimpleTestCase):
         plan = plan_purchases(stations, 300.0, R, MPG, origin_grace_miles=15)
         self.assertEqual(len(plan.purchases), 1)
         self.assertAlmostEqual(plan.detour_miles, 0.5)
+
+
+class MilpComparisonTests(SimpleTestCase):
+    """Larger random trips (60 stations, detours, $5 per stop) against an exact MILP (HiGHS)."""
+
+    def _milp(self, stations, total, stop_cost, grace_gal=1.5, tank=50.0):
+        from scipy.optimize import Bounds, LinearConstraint, milp
+        c = sorted(stations, key=lambda s: (s.mile, s.price))
+        n = len(c)
+        rows, lo, hi = [], [], []
+
+        def row(entries, low, high):
+            r = np.zeros(3 * n)
+            for idx, coef in entries:
+                r[idx] = coef
+            rows.append(r)
+            lo.append(low)
+            hi.append(high)
+
+        for i, s in enumerate(c):           # vars: gallons x_i, stop y_i, fuel after f_i
+            h = s.detour_miles / 2 / MPG
+            gap = (s.mile - (c[i - 1].mile if i else 0.0)) / MPG - (0 if i else grace_gal)
+            prev = [(2 * n + i - 1, 1)] if i else []
+            row(prev + [(n + i, -h)], gap, np.inf)
+            row(prev + [(n + i, -h), (i, 1)], -np.inf, tank + gap)
+            row(prev + [(i, 1), (n + i, -2 * h), (2 * n + i, -1)], gap, gap)
+            row([(i, 1), (n + i, -tank)], -np.inf, 0)
+        row([(3 * n - 1, 1)], (total - c[-1].mile) / MPG, np.inf)
+        sol = milp(np.concatenate([[s.price for s in c], [stop_cost] * n, [0] * n]),
+                   constraints=LinearConstraint(np.array(rows), lo, hi),
+                   integrality=np.concatenate([np.zeros(n), np.ones(n), np.zeros(n)]),
+                   bounds=Bounds(np.zeros(3 * n), np.concatenate([[tank] * n, [1] * n, [tank] * n])))
+        return sol.fun if sol.success else None
+
+    def test_matches_milp_optimum(self):
+        from planner.services.optimizer import prune_stops
+        rng = random.Random(11)
+        checked = 0
+        for _ in range(15):
+            total = rng.uniform(1500, 2800)
+            stations = [Candidate(0, 0.0, 3.3, 0.5)] + [
+                Candidate(i, rng.uniform(0, total), round(rng.uniform(2.7, 3.7), 3),
+                          rng.choice([0.5, 0.5, 0.5, 2.0, 6.0, 10.0])) for i in range(1, 60)]
+            exact = self._milp(stations, total, 5.0)
+            if exact is None:
+                continue
+            chosen = select_stops(stations, total, R, MPG, 5.0, origin_grace_miles=15)
+            plan = prune_stops(chosen, 5.0, total, R, MPG, origin_grace_miles=15)
+            ours = sum(p.cost for p in plan.purchases) + 5.0 * len(plan.purchases)
+            self.assertGreaterEqual(ours, exact - 1e-4)
+            self.assertLess(ours - exact, 0.25)
+            checked += 1
+        self.assertGreater(checked, 10)

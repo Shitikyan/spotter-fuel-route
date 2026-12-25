@@ -11,22 +11,23 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from django.conf import settings
 from django.core.cache import cache
 
 from .domain import FuelStop, Location, PlanResult, TripPlan, TripSummary, Vehicle
-from .exceptions import SameLocation
+from .exceptions import InfeasibleTrip, SameLocation
 from .geo import haversine_miles, thin_polyline
 from .locations import resolve_location
-from .optimizer import Candidate, FuelPlan, optimize_fuel_stops, plan_purchases, select_stops
+from .optimizer import Candidate, FuelPlan, optimize_fuel_stops, prune_stops, select_stops
 from .routing import CachedRouter, Route, get_router
 from .stations import RouteStation, StationRepository, get_station_repository
 
 logger = logging.getLogger(__name__)
 
-PLAN_CACHE_VERSION = 3
+PLAN_CACHE_VERSION = 4
 SAME_PLACE_MILES = 1.0
 
 
@@ -136,7 +137,7 @@ class TripPlanner:
 
     def _optimize(self, candidates: list[Candidate], total_miles: float, vehicle: Vehicle,
                   stop_cost: float) -> FuelPlan:
-        trip = dict(
+        trip: dict[str, Any] = dict(
             total_miles=total_miles,
             range_miles=vehicle.max_range_miles,
             mpg=vehicle.mpg,
@@ -146,8 +147,15 @@ class TripPlanner:
         if stop_cost <= 0 and not any(c.detour_miles for c in candidates):
             return optimize_fuel_stops(candidates, **trip)      # the exact greedy is optimal here
         # 1) choose which stations are worth a stop (price vs. stop cost and detour fuel),
-        # 2) compute exact purchase amounts on those stations, detours included.
-        return plan_purchases(select_stops(candidates, stop_cost=stop_cost, **trip), **trip)
+        # 2) compute exact purchase amounts on those stations, detours included,
+        # 3) drop any stop that costs more (detour + stop cost) than it saves.
+        try:
+            chosen = select_stops(candidates, stop_cost=stop_cost, **trip)
+            return prune_stops(chosen, stop_cost, **trip)
+        except InfeasibleTrip:
+            # The fast grid accepted a leg a hair too long: redo it rounding every leg up.
+            chosen = select_stops(candidates, stop_cost=stop_cost, conservative=True, **trip)
+            return prune_stops(chosen, stop_cost, **trip)
 
     def _build_plan(self, origin: Location, destination: Location, vehicle: Vehicle, stop_cost: float,
                     route: Route, matched: dict[int, MatchedStation], candidates: list[Candidate],
